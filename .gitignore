@@ -1,0 +1,8 @@
+node_modules
+dist
+.DS_Store
+*.local
+# Binary images are stored as base64 text in assets-b64/ and restored
+# by scripts/decode-assets.mjs before dev/build.
+src/assets/
+public/favicon.webp
