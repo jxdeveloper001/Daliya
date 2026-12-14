@@ -2,13 +2,17 @@
 
 Daliya is a fresh grocery e-commerce website for Bangladesh (Dhaka): vegetables,
 fruits, rice & grains, dairy & eggs, beverages, meat & fish, pantry staples and
-snacks — 400 products with real photos and prices in Taka (৳).
+snacks — 433 products with white-background photos and prices in Taka (৳).
 
 ## What's inside
 
 - **Home** — image-only hero banner slider (7 banners), category tiles
-  (above the hero on mobile, below it and enlarged on PC), product grid with
-  Load More (30 at a time on mobile, 50 on PC), fly-to-cart animation.
+  (above the hero on mobile, below it and enlarged on PC), Honey / Chips /
+  Oil & Ghee auto-sliding rows, product grid with Load More (30 at a time
+  on mobile, 50 on PC), fly-to-cart animation.
+- **Language** — English / Bangla switch in the sidebar (remembered on
+  device, bundled Hind Siliguri font). Login opens as a modal over a
+  white-ish blur. Favicon: the orange Daliya basket.
 - **Category pages, Offers page** — each opens as its own page.
 - **Product details** — photo, price, quantity selector, Add to Cart, Buy Now.
 - **Search** — shutter search bar with live suggestions, opens in place on

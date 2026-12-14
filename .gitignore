@@ -6,3 +6,5 @@ dist
 # by scripts/decode-assets.mjs before dev/build.
 src/assets/
 public/favicon.webp
+public/favicon*.png
+public/apple-touch-icon.png

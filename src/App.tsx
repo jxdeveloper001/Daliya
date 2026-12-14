@@ -6,6 +6,7 @@ Home, Leaf, Lock, LogOut, Mail, MapPin, Menu, Minus, Package, Phone, Plus, Rotat
 Search, ShoppingBasket, ShoppingCart, Trash2, Truck, User as UserIcon, X,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
+import { tr, productName, weightLabel as wl, bnNum, takaLang, type Lang } from "./i18n";
 
 import aboutBasketImg from "./assets/hero.webp";
 import heroMarketImg from "./assets/hero-market.jpg";
@@ -595,7 +596,8 @@ type View =
   | { name: "wishlist" }
   | { name: "info"; page: "help" | "delivery" | "about" };
 
-const taka = (n: number) => `৳${n.toLocaleString("en-IN")}.00`;
+let CURRENT_LANG: Lang = "en";
+const taka = (n: number) => takaLang(n, CURRENT_LANG);
 
 interface Store {
   products: Product[];
@@ -617,6 +619,11 @@ interface Store {
   showToast: (msg: string) => void;
   setToken: (token: string) => void;
   flyToCart: (source: HTMLElement | null) => void;
+  lang: Lang;
+  setLang: (l: Lang) => void;
+  t: (text: string) => string;
+  pn: (name: string) => string;
+  openAuth: (mode: "login" | "register") => void;
 }
 
 /* Fly-to-cart (owner, 2026-12-13): clicking Add To Cart clones the
@@ -760,6 +767,11 @@ export function App() {
   const [guestKey] = useState(getGuestKey);
   const [toast, setToast] = useState("");
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [lang, setLangState] = useState<Lang>(() => (localStorage.getItem("daliya-lang") === "bn" ? "bn" : "en"));
+  const [authMode, setAuthMode] = useState<"login" | "register" | null>(null);
+  CURRENT_LANG = lang;
+  const setLang = (l: Lang) => { setLangState(l); localStorage.setItem("daliya-lang", l); };
+  useEffect(() => { document.documentElement.lang = lang === "bn" ? "bn" : "en"; }, [lang]);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const showToast = (msg: string) => {
@@ -775,6 +787,10 @@ export function App() {
   };
 
   const navigate = (next: View) => {
+    // Login is a modal over a white-ish blur, never a page (2026-12-14):
+    // Profile / Saved while logged out open the same container.
+    if (next.name === "login" || next.name === "register") { setAuthMode(next.name); return; }
+    if ((next.name === "wishlist" || next.name === "account") && !user) { setAuthMode("login"); return; }
     setView(next);
     window.scrollTo({ top: 0 });
   };
@@ -971,11 +987,7 @@ export function App() {
     setQty: (product, qty) => cartMutation.mutate({ productId: product.id, qty }),
     wishlistIds,
     toggleWish: (product) => {
-      if (!user) {
-        showToast("Please log in to save items to your wishlist.");
-        navigate({ name: "login" });
-        return;
-      }
+      if (!user) { setAuthMode("login"); return; }
       wishMutation.mutate(product.id);
     },
     view,
@@ -987,6 +999,10 @@ export function App() {
     showToast,
     setToken,
     flyToCart,
+    lang, setLang,
+    t: (text: string) => tr(text, lang),
+    pn: (name: string) => productName(name, lang),
+    openAuth: (mode) => setAuthMode(mode),
   };
 
   /* Every page change glides in with the same short, smooth
@@ -1022,8 +1038,6 @@ export function App() {
           {view.name === "product" && <ProductView slug={view.slug} />}
           {view.name === "cart" && <CartView />}
           {view.name === "checkout" && <CheckoutView />}
-          {view.name === "login" && <AuthView mode="login" />}
-          {view.name === "register" && <AuthView mode="register" />}
           {view.name === "account" && <AccountView />}
           {view.name === "orders" && <OrdersView />}
           {view.name === "orderDetail" && <OrderDetailView id={view.id} justPlaced={view.justPlaced} />}
@@ -1032,6 +1046,15 @@ export function App() {
           </div>
         </main>
         <Footer />
+        {authMode && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+            <button type="button" aria-label="Close" className="absolute inset-0 bg-white/70 backdrop-blur-md" onClick={() => setAuthMode(null)} />
+            <div className="modal-in relative w-full max-w-md">
+              <button type="button" aria-label="Close" onClick={() => setAuthMode(null)} className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-lg bg-[#F4F6F1] text-[var(--dim)] transition hover:text-[var(--green)]"><X className="h-5 w-5" /></button>
+              <AuthView mode={authMode} onDone={() => setAuthMode(null)} />
+            </div>
+          </div>
+        )}
         <MobileNav />
         {toast && (
           <div
@@ -1090,7 +1113,7 @@ function LogoSpinner({ label }: { label: string }) {
 }
 
 function Header() {
-  const { navigate, products, view, cartCount, user, mobileSearchOpen, setMobileSearchOpen } = useStore();
+  const { navigate, products, view, cartCount, user, mobileSearchOpen, setMobileSearchOpen, t, pn, lang, setLang } = useStore();
   const [search, setSearch] = useState("");
   const [focused, setFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1230,12 +1253,12 @@ function Header() {
               Mobile search stays in the bottom-nav shutter below. */}
           <div className="hidden min-w-0 flex-1 md:flex md:justify-center">
             <div className="relative min-w-0 w-full max-w-xl">
-              <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[#F4F6F1] px-4 py-2 transition focus-within:border-[var(--green)] focus-within:bg-white">
-                <Search className="h-4 w-4 shrink-0 text-[var(--green)]" />
+              <div className="search-bar flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[#EFF6F0] px-4 py-2.5">
+                <Search className="search-icon h-4 w-4 shrink-0 text-[var(--green)]" />
                 <input
                   aria-label="Search products"
                   className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--dim)]"
-                  placeholder="Search your products, Categories or Brands"
+                  placeholder={t("Search your products, Categories or Brands")}
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   onFocus={() => setFocused(true)}
@@ -1263,7 +1286,7 @@ function Header() {
                         }}
                       >
                         <img src={IMAGES[p.imageKey]} alt="" className="h-9 w-9 rounded-lg object-cover" />
-                        <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
+                        <span className="min-w-0 flex-1 truncate text-sm">{pn(p.name)}</span>
                         <span className="text-sm font-bold text-[var(--orange)]">{taka(p.price)}</span>
                       </button>
                     </li>
@@ -1333,7 +1356,7 @@ function Header() {
               <div className="flex items-center">
                 <div
                   style={shutterItem(120)}
-                  className="flex h-12 min-w-0 flex-1 items-center gap-1 rounded-lg border-[1.5px] border-[var(--green)] bg-white pl-3.5 pr-1 shadow-[inset_0_1px_3px_rgba(10,61,44,0.06),0_4px_14px_rgba(10,61,44,0.10)] focus-within:border-[var(--green-bright)] focus-within:ring-4 focus-within:ring-[rgba(14,92,64,0.14)] motion-reduce:transition-none"
+                  className="search-bar flex h-12 min-w-0 flex-1 items-center gap-1 rounded-lg border-[1.5px] border-[var(--green)] bg-[#EFF6F0] pl-3.5 pr-1 shadow-[0_4px_14px_rgba(10,61,44,0.10)]"
                 >
                   <input
                     ref={mobileInputRef}
@@ -1343,7 +1366,7 @@ function Header() {
                        focus indicator; no orange outline inside it. */
                     style={{ outline: "none" }}
                     className="min-w-0 flex-1 bg-transparent text-[15px] placeholder:text-[var(--dim)]"
-                    placeholder="Search products, categories"
+                    placeholder={t("Search products, categories")}
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     onKeyDown={(e) => {
@@ -1404,9 +1427,9 @@ function Header() {
                   {mobileSuggestions.length > 0 ? (
                     <>
                       <p className="flex items-center justify-between bg-[#F4F6F1] px-3.5 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--dim)]">
-                        <span>Suggestions</span>
+                        <span>{t("Suggestions")}</span>
                         <span className="normal-case tracking-normal">
-                          {mobileSuggestions.length} found
+                          {lang === "bn" ? bnNum(mobileSuggestions.length) : mobileSuggestions.length} {t("found")}
                         </span>
                       </p>
                       <ul className="max-h-[52dvh] divide-y divide-[var(--border)] overflow-y-auto">
@@ -1430,10 +1453,10 @@ function Header() {
                               />
                               <span className="min-w-0 flex-1">
                                 <span className="block truncate text-sm font-medium text-[var(--text)]">
-                                  {highlightedName(p.name)}
+                                  {highlightedName(pn(p.name))}
                                 </span>
                                 <span className="mt-0.5 block truncate text-xs text-[var(--dim)]">
-                                  {p.category} · {p.weightLabel}
+                                  {t(p.category)} · {wl(p.weightLabel, lang)}
                                 </span>
                               </span>
                               <span className="shrink-0 text-right">
@@ -1496,7 +1519,7 @@ function Header() {
           onClick={() => setMenuOpen(false)}
         />
         <div
-          className={`absolute inset-y-0 left-0 w-64 overflow-y-auto bg-white p-5 shadow-xl transition-transform duration-300 ease-out will-change-transform md:w-80 ${menuOpen ? "translate-x-0" : "-translate-x-full"}`}
+          className={`sidebar-scroll absolute inset-y-0 left-0 w-64 overflow-y-auto bg-white p-5 shadow-xl transition-transform duration-300 ease-out will-change-transform md:w-80 ${menuOpen ? "translate-x-0" : "-translate-x-full"}`}
         >
             <div className="mb-5 flex items-center justify-between">
               <Logo />
@@ -1508,7 +1531,7 @@ function Header() {
                 at the top of the sidebar — each opens its own page */}
             <nav aria-label="Categories">
               <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
-                Categories
+                {t("Categories")}
               </h3>
               {[...new Set(products.map((p) => p.category))].map((c) => {
                 const imgKey = products.find((p) => p.category === c)?.imageKey;
@@ -1535,7 +1558,7 @@ function Header() {
                         <span className="flex h-full items-center justify-center text-[var(--green)]"><Leaf className="h-5 w-5" /></span>
                       )}
                     </span>
-                    {c}
+                    {t(c)}
                   </button>
                 );
               })}
@@ -1564,7 +1587,7 @@ function Header() {
                   }}
                 >
                   {label === "Deals & Offers" && <BadgePercent className="h-4 w-4 text-[var(--sale)]" />}
-                  {label}
+                  {t(label)}
                 </button>
               ))}
             </nav>
@@ -1586,11 +1609,21 @@ function Header() {
                   navigate(target);
                 }}
               >
-                {label}
+                {t(label)}
               </button>
             ))}
+            <div aria-hidden="true" className="my-4 border-t border-[var(--border)]" />
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">{t("Language")}</h3>
+            <div className="relative grid grid-cols-2 rounded-lg border border-[var(--border)] bg-[#F4F6F1] p-1" role="group" aria-label="Language">
+              <span aria-hidden="true" className="absolute inset-y-1 w-[calc(50%-4px)] rounded-md bg-[var(--green)] shadow transition-transform duration-300 ease-[cubic-bezier(0.22,1.2,0.36,1)]" style={{ transform: lang === "bn" ? "translateX(calc(100% + 4px))" : "translateX(4px)", left: 0 }} />
+              {(["en", "bn"] as Lang[]).map((l) => (
+                <button key={l} type="button" tabIndex={menuOpen ? 0 : -1} aria-pressed={lang === l} onClick={() => setLang(l)} className={`relative z-10 rounded-md py-2 text-sm font-semibold transition-colors duration-300 ${lang === l ? "text-white" : "text-[var(--dim)]"}`}>
+                  {l === "en" ? "English" : "বাংলা"}
+                </button>
+              ))}
+            </div>
             <p className="mt-6 flex items-center gap-1.5 text-sm text-[var(--dim)]">
-              <MapPin className="h-4 w-4 text-[var(--orange)]" /> Deliver to Dhaka, Bangladesh
+              <MapPin className="h-4 w-4 text-[var(--orange)]" /> {t("Deliver to Dhaka, Bangladesh")}
             </p>
         </div>
       </div>
@@ -1599,49 +1632,49 @@ function Header() {
 }
 
 function Footer() {
-  const { navigate, products } = useStore();
+  const { navigate, products, t } = useStore();
   const categories = useMemo(() => [...new Set(products.map((p) => p.category))], [products]);
   const link = "block py-0.5 text-[13px] text-white/70 transition hover:text-[#F97316] text-left";
   return (
     <footer className="bg-[var(--green-deep)] text-white">
-      <div className="mx-auto grid max-w-7xl gap-5 px-5 py-6 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mx-auto grid max-w-7xl gap-3 px-5 py-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <Logo light />
           <p className="mt-2 max-w-xs text-[13px] leading-relaxed text-white/70">
-            Fresh groceries delivered across Dhaka, Bangladesh.
+            {t("Fresh groceries delivered across Dhaka, Bangladesh.")}
           </p>
           <p className="mt-2 flex items-center gap-2 text-[13px] text-white/70">
-            <Truck className="h-4 w-4 text-[#F97316]" /> Free delivery on orders over ৳2,000
+            <Truck className="h-4 w-4 text-[#F97316]" /> {t("Free delivery on orders over ৳2,000")}
           </p>
         </div>
         <nav aria-label="Categories">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-white">Categories</h3>
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-white">{t("Categories")}</h3>
           {categories.map((c) => (
             <button key={c} type="button" className={link} onClick={() => navigate({ name: "category", category: c })}>
-              {c}
+              {t(c)}
             </button>
           ))}
         </nav>
         <nav aria-label="Company">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-white">Company</h3>
-          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "about" })}>About Daliya</button>
-          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "delivery" })}>Delivery Info</button>
-          <button type="button" className={link} onClick={() => navigate({ name: "offers" })}>Deals &amp; Offers</button>
-          <button type="button" className={link} onClick={() => navigate({ name: "orders" })}>Track Your Order</button>
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-white">{t("Company")}</h3>
+          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "about" })}>{t("About Daliya")}</button>
+          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "delivery" })}>{t("Delivery Info")}</button>
+          <button type="button" className={link} onClick={() => navigate({ name: "offers" })}>{t("Deals & Offers")}</button>
+          <button type="button" className={link} onClick={() => navigate({ name: "orders" })}>{t("Track Your Order")}</button>
         </nav>
         <nav aria-label="Support">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-white">Support</h3>
-          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "help" })}>Help &amp; Support</button>
-          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "help" })}>Returns &amp; Refunds</button>
-          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "help" })}>FAQs</button>
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-white">{t("Support")}</h3>
+          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "help" })}>{t("Help & Support")}</button>
+          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "help" })}>{t("Returns & Refunds")}</button>
+          <button type="button" className={link} onClick={() => navigate({ name: "info", page: "help" })}>{t("FAQs")}</button>
           <p className="mt-2 flex items-center gap-2 text-[13px] text-white/70">
-            <CreditCard className="h-4 w-4 text-[#F97316]" /> Cash on Delivery &amp; bKash accepted
+            <CreditCard className="h-4 w-4 text-[#F97316]" /> {t("Cash on Delivery & bKash accepted")}
           </p>
         </nav>
       </div>
       <div className="border-t border-white/10">
-        <p className="mx-auto max-w-7xl px-5 py-2.5 text-center text-xs text-white/50">
-          © 2026 Daliya — Fresh groceries delivered across Dhaka, Bangladesh.
+        <p className="mx-auto max-w-7xl px-5 py-2 text-center text-xs text-white/50">
+          © 2026 Daliya — {t("Fresh groceries delivered across Dhaka, Bangladesh.")}
         </p>
       </div>
     </footer>
@@ -1649,7 +1682,7 @@ function Footer() {
 }
 
 function MobileNav() {
-  const { view, navigate, user, mobileSearchOpen, setMobileSearchOpen, openMobileSearch } = useStore();
+  const { view, navigate, user, mobileSearchOpen, setMobileSearchOpen, openMobileSearch, t } = useStore();
 
   /* Selection (owner, 2026-12-13): the bar keeps its normal white
      background and the tapped tab gets no orange background at all —
@@ -1712,7 +1745,7 @@ function MobileNav() {
           <span key={active ? "on" : "off"} className={active ? "nav-icon-pop" : undefined}>
             <Icon className="h-5 w-5" />
           </span>
-          {label}
+          {t(label)}
         </button>
       ))}
     </nav>
@@ -1774,7 +1807,7 @@ function QtyStepper({ product, small = false }: { product: Product; small?: bool
    straight into the cart — the button never turns into a quantity
    stepper; quantity is changed on the product page or in the cart). */
 function ProductCard({ product, eager = false }: { product: Product; eager?: boolean }) {
-  const { navigate, cartQty, setQty, showToast, flyToCart } = useStore();
+  const { navigate, cartQty, setQty, showToast, flyToCart, t, pn, lang } = useStore();
   const cardRef = useRef<HTMLElement | null>(null);
   const img = IMAGES[product.imageKey];
   const qty = cartQty(product.id);
@@ -1788,10 +1821,18 @@ function ProductCard({ product, eager = false }: { product: Product; eager?: boo
   return (
     <article
       ref={cardRef}
-      className="fade-up group flex cursor-pointer flex-col rounded-lg border border-[#E5E7EB] bg-white p-3 transition hover:border-[#B9D2C0] hover:shadow-[0_8px_24px_rgba(10,61,44,0.12)] sm:p-4"
+      className="fade-up group relative flex h-full cursor-pointer flex-col overflow-hidden rounded-md border border-[#E6E8EB] bg-white p-3"
       onClick={() => navigate({ name: "product", slug: product.slug })}
     >
-      <div className="relative aspect-square overflow-hidden rounded-lg bg-white">
+      {badgeLabel && (
+        <span className="absolute left-0 top-0 z-10 rounded-br-md bg-[#F97316] px-2.5 py-1 text-[11px] font-medium leading-tight text-white sm:text-xs">{t(badgeLabel)}</span>
+      )}
+      {product.stock === 0 ? (
+        <span className="absolute right-0 top-0 z-10 rounded-bl-md bg-[#374151] px-2.5 py-1 text-[11px] font-medium leading-tight text-white sm:text-xs">{t("Out of stock")}</span>
+      ) : discount > 0 ? (
+        <span className="absolute right-0 top-0 z-10 rounded-bl-md bg-[#2BAE7F] px-2.5 py-1 text-[11px] font-medium leading-tight text-white sm:text-xs">{t("Save")} {lang === "bn" ? bnNum(discount) : discount}%</span>
+      ) : null}
+      <div className="relative aspect-square overflow-hidden bg-white">
         {img ? (
           <img
             src={img}
@@ -1799,37 +1840,23 @@ function ProductCard({ product, eager = false }: { product: Product; eager?: boo
             loading={eager ? "eager" : "lazy"}
             decoding="async"
             fetchPriority={eager ? "high" : "auto"}
-            className="h-full w-full rounded-lg object-cover p-[5%]"
+            className="h-full w-full object-contain p-[6%]"
           />
         ) : (
           <span className="flex h-full items-center justify-center text-[var(--dim)]"><Leaf className="h-10 w-10" /></span>
         )}
-        {badgeLabel && (
-          <span className="absolute left-1 top-1 rounded-md bg-[#F97316] px-2.5 py-1 text-[11px] font-medium leading-tight text-white sm:text-xs">
-            {badgeLabel}
-          </span>
-        )}
-        {product.stock === 0 ? (
-          <span className="absolute right-1 top-1 rounded-md bg-[#374151] px-2.5 py-1 text-[11px] font-medium leading-tight text-white sm:text-xs">
-            Out of stock
-          </span>
-        ) : discount > 0 ? (
-          <span className="absolute right-1 top-1 rounded-md bg-[#2BAE7F] px-2.5 py-1 text-[11px] font-medium leading-tight text-white sm:text-xs">
-            Save {discount}%
-          </span>
-        ) : null}
       </div>
-      <h3 className="mt-3 line-clamp-2 min-h-11 text-[15px] font-medium leading-snug text-[var(--text)] sm:text-base">
-        {product.name} {product.weightLabel}
+      <h3 className="mt-3 line-clamp-2 min-h-11 text-base font-medium leading-snug text-[#1F2A37]">
+        {pn(product.name)} {wl(product.weightLabel, lang)}
       </h3>
       <div className="mt-auto pt-2">
         <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span className="whitespace-nowrap text-lg font-semibold leading-none text-[var(--orange)] sm:text-xl">
-            ৳{product.price.toLocaleString("en-IN")}
+          <span className="whitespace-nowrap text-lg font-bold leading-none text-[var(--orange)] sm:text-xl">
+            {taka(product.price).replace(".00","").replace(".০০","")}
           </span>
           {product.oldPrice && (
             <span className="whitespace-nowrap text-sm leading-none text-[#9CA3AF] line-through">
-              ৳{product.oldPrice.toLocaleString("en-IN")}
+              {taka(product.oldPrice).replace(".00","").replace(".০০","")}
             </span>
           )}
         </p>
@@ -1843,12 +1870,12 @@ function ProductCard({ product, eager = false }: { product: Product; eager?: boo
             e.stopPropagation();
             flyToCart(cardRef.current);
             setQty(product, qty + 1);
-            showToast(`Added ${product.name} to your cart.`);
+            showToast(lang === "bn" ? `${pn(product.name)} কার্টে যোগ হয়েছে।` : `Added ${product.name} to your cart.`);
           }}
-          className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-lg border-[1.5px] border-[var(--green)] bg-white text-sm font-medium text-[var(--green)] transition hover:bg-[#EAF3EC] active:scale-[0.98] disabled:cursor-not-allowed disabled:border-[#D1D5DB] disabled:text-[#9CA3AF] disabled:hover:bg-white sm:text-[15px]"
+          className="mt-3 flex h-[38px] w-full items-center justify-center gap-2 rounded-md border-[1.5px] border-[#F97316] bg-white text-sm font-medium text-[#F97316] transition hover:bg-[#F97316] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:border-[#D1D5DB] disabled:text-[#9CA3AF] disabled:hover:bg-white sm:text-[15px]"
         >
           <ShoppingCart className="h-[18px] w-[18px]" />
-          {product.stock === 0 ? "Out of Stock" : "Add To Cart"}
+          {product.stock === 0 ? t("Out of Stock") : t("Add To Cart")}
         </button>
       </div>
     </article>
@@ -2110,6 +2137,54 @@ function FilterDropdown({
   );
 }
 
+/* Home single-type rows (2026-12-14): Honey / Chips / Oil & Ghee, one
+   line each, auto-sliding one step every ~2s, reversing at the end and
+   looping back and forth; hand-slideable, PC buttons, no mobile buttons. */
+function ProductRow({ title, match }: { title: string; match: (p: Product) => boolean }) {
+  const { products, t } = useStore();
+  const items = useMemo(() => products.filter(match), [products]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ref = useRef<HTMLDivElement>(null);
+  const dir = useRef(1);
+  const paused = useRef(false);
+  const step = (d: number) => {
+    const el = ref.current; if (!el) return;
+    const card = el.querySelector<HTMLElement>("article");
+    const w = card ? card.offsetWidth + 12 : 220;
+    el.scrollBy({ left: d * w, behavior: "smooth" });
+  };
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const timer = window.setInterval(() => {
+      const el = ref.current; if (!el || paused.current) return;
+      const max = el.scrollWidth - el.clientWidth;
+      if (max <= 4) return;
+      if (el.scrollLeft >= max - 4) dir.current = -1;
+      if (el.scrollLeft <= 4) dir.current = 1;
+      step(dir.current);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [items.length]);
+  if (items.length === 0) return null;
+  return (
+    <section aria-label={title} className="mt-6" onMouseEnter={() => { paused.current = true; }} onMouseLeave={() => { paused.current = false; }} onTouchStart={() => { paused.current = true; }} onTouchEnd={() => { window.setTimeout(() => { paused.current = false; }, 2500); }}>
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 className="text-lg font-bold sm:text-xl">{t(title)}</h2>
+        <span className="hidden gap-2 md:flex">
+          <button type="button" aria-label={`Previous ${title}`} onClick={() => step(-1)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-white text-[var(--green)] transition hover:bg-[#EAF3EC]"><ArrowLeft className="h-4 w-4" /></button>
+          <button type="button" aria-label={`Next ${title}`} onClick={() => step(1)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-white text-[var(--green)] transition hover:bg-[#EAF3EC]"><ArrowRight className="h-4 w-4" /></button>
+        </span>
+      </div>
+      <div ref={ref} className="no-scrollbar-row flex snap-x gap-3 overflow-x-auto pb-2">
+        {items.map((p) => (
+          <div key={p.id} className="w-[46%] shrink-0 snap-start sm:w-[31%] lg:w-[23.5%]">
+            <ProductCard product={p} />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 /* Home All Products loads in batches so the page stays light (owner,
    2026-12-13): first 30 products on mobile, first 50 on PC (the md
    breakpoint the rest of the site uses), and each Load More click
@@ -2133,7 +2208,7 @@ function CatalogView({
   dealsOnly?: boolean;
   presetQuery?: string;
 }) {
-  const { products, navigate } = useStore();
+  const { products, navigate, t } = useStore();
   const isHome = variant === "home";
   /* The category belongs to the page itself, not to a filter: a category
      page always shows only its own category. */
@@ -2278,7 +2353,7 @@ function CatalogView({
                       )}
                     </span>
                     <span className="text-center text-[11px] font-medium leading-tight text-[var(--text)] md:text-[13px] lg:text-sm">
-                      {c}
+                      {t(c)}
                     </span>
                   </button>
                 );
@@ -2339,9 +2414,16 @@ function CatalogView({
         </>
       )}
 
+      {isHome && (
+        <>
+          <ProductRow title="Honey" match={(p) => /honey/i.test(p.name)} />
+          <ProductRow title="Chips" match={(p) => /chips/i.test(p.name)} />
+          <ProductRow title="Oil & Ghee" match={(p) => /oil|ghee/i.test(p.name)} />
+        </>
+      )}
       <div id="daliya-products" className="mt-4 flex scroll-mt-32 items-center justify-between gap-3">
         <h2 className="text-lg font-bold sm:text-xl">
-          {isHome ? "All Products" : pageTitle}
+          {isHome ? t("All Products") : t(pageTitle)}
         </h2>
       </div>
 
@@ -2413,7 +2495,7 @@ function CatalogView({
         </div>
       ) : (
         <>
-          <div className="mt-4 grid grid-cols-2 gap-3 pb-4 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5">
+          <div className="mt-4 grid grid-cols-2 gap-3 pb-4 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
             {visibleProducts.map((p, i) =>
               isHome ? (
                 /* Home cards sit in a wrapper so each newly revealed
@@ -2452,7 +2534,7 @@ function CatalogView({
                 <span className="relative z-10 flex h-6 w-6 items-center justify-center rounded-md bg-[var(--orange)] transition-colors duration-300 group-hover:bg-white md:h-7 md:w-7">
                   <ChevronDown className="load-more-chevron h-4 w-4 text-white transition-colors duration-300 group-hover:text-[var(--orange-deep)] md:h-[18px] md:w-[18px]" />
                 </span>
-                <span className="relative z-10 tracking-wide">Load More</span>
+                <span className="relative z-10 tracking-wide">{t("Load More")}</span>
               </button>
             </div>
           )}
@@ -2465,7 +2547,7 @@ function CatalogView({
 /* ------------------------------- product page ------------------------------ */
 
 function ProductView({ slug }: { slug: string }) {
-  const { products, navigate, wishlistIds, toggleWish, setQty, cartQty, showToast, flyToCart } = useStore();
+  const { products, navigate, wishlistIds, toggleWish, setQty, cartQty, showToast, flyToCart, t, pn, lang } = useStore();
   const imageRef = useRef<HTMLDivElement | null>(null);
   const product = products.find((p) => p.slug === slug);
   const [justAdded, setJustAdded] = useState(false);
@@ -2525,7 +2607,7 @@ function ProductView({ slug }: { slug: string }) {
               alt={product.name}
               decoding="async"
               fetchPriority="high"
-              className="aspect-square w-full object-cover"
+              className="aspect-square w-full bg-white object-contain p-[6%]"
             />
           )}
           {product.badge && (
@@ -2535,16 +2617,16 @@ function ProductView({ slug }: { slug: string }) {
           )}
         </div>
         <div className="rounded-lg bg-white p-5 sm:p-7">
-          <h1 className="text-2xl font-bold leading-snug">{product.name}</h1>
+          <h1 className="text-2xl font-bold leading-snug">{pn(product.name)}</h1>
           <p className="mt-1.5 text-xs text-[var(--dim)]">
-            {product.weightLabel} · {product.stock > 0 ? `In stock (${product.stock} available)` : "Out of stock"}
+            {wl(product.weightLabel, lang)} · {product.stock > 0 ? t("In Stock") : t("Out of stock")}
           </p>
           <div className="mt-3 flex items-end gap-2.5">
             <p className="text-[22px] font-bold leading-none text-[var(--orange)]">{taka(product.price)}</p>
             {product.oldPrice && (
               <>
                 <p className="text-sm leading-none text-[var(--dim)] line-through">{taka(product.oldPrice)}</p>
-                <span className="rounded-md bg-[var(--orange-soft)] px-2 py-0.5 text-[11px] font-bold leading-tight text-[var(--orange-deep)]">Save {discount}%</span>
+                <span className="rounded-md bg-[var(--orange-soft)] px-2 py-0.5 text-[11px] font-bold leading-tight text-[var(--orange-deep)]">{t("Save")} {lang === "bn" ? bnNum(discount) : discount}%</span>
               </>
             )}
           </div>
@@ -2553,7 +2635,7 @@ function ProductView({ slug }: { slug: string }) {
               right of the same line */}
           <div className="mt-5 flex items-start justify-between gap-3">
             <div>
-              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--dim)]">Quantity</p>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--dim)]">{t("Quantity")}</p>
               <div className={`flex h-11 items-stretch overflow-hidden rounded-lg border bg-white ${canBuy ? "border-[var(--border)]" : "border-[var(--border)] opacity-50"}`}>
                 <button
                   type="button"
@@ -2589,7 +2671,7 @@ function ProductView({ slug }: { slug: string }) {
               </div>
             </div>
             <div>
-              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--dim)]">Wishlist</p>
+              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--dim)]">{t("Wishlist")}</p>
               <button
                 type="button"
                 onClick={() => toggleWish(product)}
@@ -2618,7 +2700,7 @@ function ProductView({ slug }: { slug: string }) {
               }`}
             >
               {justAdded ? <Check className="h-4 w-4" /> : <ShoppingBasket className="h-4 w-4" />}
-              {justAdded ? "Added to Cart" : "Add to Cart"}
+              {justAdded ? t("Add to Cart") : t("Add to Cart")}
             </button>
             <button
               type="button"
@@ -2626,7 +2708,7 @@ function ProductView({ slug }: { slug: string }) {
               onClick={buyNow}
               className="flex-1 rounded-lg bg-[var(--green)] py-3 text-sm font-semibold text-white transition hover:bg-[var(--green-bright)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Buy Now
+              {t("Buy Now")}
             </button>
           </div>
 
@@ -2637,7 +2719,7 @@ function ProductView({ slug }: { slug: string }) {
       </div>
       {related.length > 0 && (
         <section className="mt-8">
-          <h2 className="mb-3 text-lg font-bold">You may also like</h2>
+          <h2 className="mb-3 text-lg font-bold">{t("Related Products")}</h2>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
             {related.map((p) => (
               <ProductCard key={p.id} product={p} />
@@ -2652,11 +2734,12 @@ function ProductView({ slug }: { slug: string }) {
 /* ------------------------------ cart & checkout ---------------------------- */
 
 function OrderSummary({ subtotal }: { subtotal: number }) {
+  const { t } = useStore();
   const fee = subtotal === 0 || subtotal >= FREE_DELIVERY ? 0 : DELIVERY_FEE;
   const remaining = FREE_DELIVERY - subtotal;
   return (
     <div className="rounded-lg bg-white p-5">
-      <h3 className="font-bold">Order Summary</h3>
+      <h3 className="font-bold">{t("Order Summary")}</h3>
       {subtotal > 0 && subtotal < FREE_DELIVERY && (
         <p className="mt-3 rounded-lg bg-[var(--orange-soft)] px-3 py-2 text-[13px] font-medium text-[var(--orange-deep)]">
           Add {taka(remaining)} more to get FREE delivery
@@ -2668,22 +2751,22 @@ function OrderSummary({ subtotal }: { subtotal: number }) {
         </p>
       )}
       <dl className="mt-4 space-y-2 text-sm">
-        <div className="flex justify-between"><dt className="text-[var(--dim)]">Subtotal</dt><dd className="font-semibold">{taka(subtotal)}</dd></div>
-        <div className="flex justify-between"><dt className="text-[var(--dim)]">Delivery fee</dt><dd className="font-semibold">{fee === 0 ? "Free" : taka(fee)}</dd></div>
-        <div className="flex justify-between border-t border-[var(--orange-line)] pt-3 text-base"><dt className="font-bold">Total</dt><dd className="font-bold text-[var(--orange)]">{taka(subtotal + fee)}</dd></div>
+        <div className="flex justify-between"><dt className="text-[var(--dim)]">{t("Subtotal")}</dt><dd className="font-semibold">{taka(subtotal)}</dd></div>
+        <div className="flex justify-between"><dt className="text-[var(--dim)]">{t("Delivery Fee")}</dt><dd className="font-semibold">{fee === 0 ? t("Free") : taka(fee)}</dd></div>
+        <div className="flex justify-between border-t border-[var(--orange-line)] pt-3 text-base"><dt className="font-bold">{t("Total")}</dt><dd className="font-bold text-[var(--orange)]">{taka(subtotal + fee)}</dd></div>
       </dl>
     </div>
   );
 }
 
 function CartView() {
-  const { cartLines, setQty, navigate } = useStore();
+  const { cartLines, setQty, navigate, t, pn } = useStore();
   const subtotal = cartLines.reduce((s, l) => s + l.product.price * l.qty, 0);
   if (cartLines.length === 0) {
     return (
       <div className="fade-up mt-6 rounded-lg bg-white p-8 text-center sm:p-10">
         <ShoppingBasket className="mx-auto h-12 w-12 text-[var(--dim)]" />
-        <h1 className="mt-4 text-xl font-bold">Your cart is empty</h1>
+        <h1 className="mt-4 text-xl font-bold">{t("Your cart is empty")}</h1>
         <p className="mt-1 text-sm text-[var(--dim)]">Add some fresh groceries and they will show up here.</p>
         <button type="button" className="mt-5 rounded-lg bg-[var(--green)] px-6 py-3 text-sm font-semibold text-white" onClick={() => navigate({ name: "home" })}>
           Start Shopping
@@ -2693,16 +2776,16 @@ function CartView() {
   }
   return (
     <div className="fade-up pt-4">
-      <h1 className="text-xl font-bold sm:text-2xl">Shopping Cart</h1>
+      <h1 className="text-xl font-bold sm:text-2xl">{t("Shopping Cart")}</h1>
       <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_340px]">
         <ul className="space-y-3">
           {cartLines.map((line) => (
             <li key={line.product.id} className="flex gap-3 rounded-lg bg-white p-3 sm:gap-4 sm:p-4">
               <button type="button" onClick={() => navigate({ name: "product", slug: line.product.slug })} className="shrink-0">
-                <img src={IMAGES[line.product.imageKey]} alt={line.product.name} className="h-20 w-20 rounded-lg object-cover sm:h-24 sm:w-24" />
+                <img src={IMAGES[line.product.imageKey]} alt={pn(line.product.name)} className="h-20 w-20 rounded-lg object-cover sm:h-24 sm:w-24" />
               </button>
               <div className="min-w-0 flex-1">
-                <h3 className="line-clamp-2 text-sm font-semibold leading-snug">{line.product.name}</h3>
+                <h3 className="line-clamp-2 text-sm font-semibold leading-snug">{pn(line.product.name)}</h3>
                 <p className="mt-0.5 text-xs text-[var(--dim)]">{line.product.weightLabel} · {taka(line.product.price)}</p>
                 <div className="mt-2 flex items-center justify-between">
                   <QtyStepper product={line.product} small />
@@ -2711,7 +2794,7 @@ function CartView() {
               </div>
               <button
                 type="button"
-                aria-label={`Remove ${line.product.name} from cart`}
+                aria-label={`Remove ${pn(line.product.name)} from cart`}
                 className="self-start rounded-lg p-1.5 text-[var(--dim)] hover:text-[var(--sale)]"
                 onClick={() => setQty(line.product, 0)}
               >
@@ -2740,7 +2823,7 @@ function CartView() {
 
 function CheckoutView() {
   const queryClient = useQueryClient();
-  const { cartLines, user, token, guestKey, navigate, showToast } = useStore();
+  const { cartLines, user, token, guestKey, navigate, showToast, t, pn } = useStore();
   const [name, setName] = useState(user?.name ?? "");
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [address, setAddress] = useState(user?.address ?? "");
@@ -2774,12 +2857,12 @@ function CheckoutView() {
     );
   }
 
-  const inputCls = "w-full rounded-lg border border-[var(--border)] bg-white px-4 py-2.5 text-sm outline-none focus:border-[var(--orange)]";
+  const inputCls = "w-full rounded-lg border border-[var(--border)] bg-white px-4 py-2.5 text-sm outline-none focus:border-[var(--green-bright)]";
   const labelCls = "mb-1.5 block text-[13px] font-semibold";
 
   return (
     <div className="fade-up pt-4">
-      <h1 className="text-xl font-bold sm:text-2xl">Checkout</h1>
+      <h1 className="text-xl font-bold sm:text-2xl">{t("Checkout")}</h1>
       <form
         className="mt-4 grid gap-4 lg:grid-cols-[1fr_340px]"
         onSubmit={(e) => {
@@ -2796,15 +2879,15 @@ function CheckoutView() {
             <h2 className="mb-4 flex items-center gap-2 font-bold"><MapPin className="h-5 w-5 text-[var(--green)]" /> Delivery Details</h2>
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label htmlFor="co-name" className={labelCls}>Full Name</label>
+                <label htmlFor="co-name" className={labelCls}>{t("Full Name")}</label>
                 <input id="co-name" {...FIELDS.placeOrder.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Your full name" />
               </div>
               <div>
-                <label htmlFor="co-phone" className={labelCls}>Phone Number</label>
+                <label htmlFor="co-phone" className={labelCls}>{t("Phone Number")}</label>
                 <input id="co-phone" {...FIELDS.placeOrder.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="01XXXXXXXXX" />
               </div>
               <div className="sm:col-span-2">
-                <label htmlFor="co-address" className={labelCls}>Delivery Address</label>
+                <label htmlFor="co-address" className={labelCls}>{t("Delivery Address")}</label>
                 <input id="co-address" {...FIELDS.placeOrder.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="House, Road, Area" />
               </div>
               <div>
@@ -2852,7 +2935,7 @@ function CheckoutView() {
               {cartLines.map((l) => (
                 <li key={l.product.id} className="flex items-center gap-3 text-sm">
                   <img src={IMAGES[l.product.imageKey]} alt="" className="h-10 w-10 rounded-lg object-cover" />
-                  <span className="min-w-0 flex-1 truncate">{l.product.name} <span className="text-[var(--dim)]">× {l.qty}</span></span>
+                  <span className="min-w-0 flex-1 truncate">{pn(l.product.name)} <span className="text-[var(--dim)]">× {l.qty}</span></span>
                   <span className="font-bold text-[var(--orange)]">{taka(l.product.price * l.qty)}</span>
                 </li>
               ))}
@@ -2871,9 +2954,9 @@ function CheckoutView() {
 
 /* ---------------------------------- auth ----------------------------------- */
 
-function AuthView({ mode }: { mode: "login" | "register" }) {
+function AuthView({ mode, onDone }: { mode: "login" | "register"; onDone?: () => void }) {
   const queryClient = useQueryClient();
-  const { navigate, setToken, showToast } = useStore();
+  const { navigate, setToken, showToast, t, openAuth } = useStore();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -2884,6 +2967,7 @@ function AuthView({ mode }: { mode: "login" | "register" }) {
     setToken(data.token);
     queryClient.invalidateQueries();
     showToast(`Welcome${mode === "register" ? " to Daliya" : " back"}, ${data.user.name.split(" ")[0]}!`);
+    onDone?.();
     navigate({ name: "account" });
   };
 
@@ -2898,17 +2982,17 @@ function AuthView({ mode }: { mode: "login" | "register" }) {
     onSuccess: finish,
   });
 
-  const inputCls = "w-full rounded-lg border border-[var(--border)] px-4 py-2.5 text-sm outline-none focus:border-[var(--orange)]";
+  const inputCls = "daliya-input w-full rounded-lg border border-[var(--border)] px-4 py-2.5 text-sm outline-none";
   const labelCls = "mb-1.5 block text-[13px] font-semibold";
 
   return (
-    <div className="fade-up mx-auto mt-6 max-w-md rounded-lg bg-white p-6 sm:p-8">
+    <div className="mx-auto max-w-md rounded-lg bg-white p-6 shadow-2xl sm:p-8">
       <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-[#EAF3EC] text-[var(--green)]">
         <Lock className="h-6 w-6" />
       </span>
-      <h1 className="mt-4 text-center text-xl font-bold">{mode === "login" ? "Welcome back" : "Create your account"}</h1>
+      <h1 className="mt-4 text-center text-xl font-bold">{mode === "login" ? t("Welcome back") : t("Create your account")}</h1>
       <p className="mt-1 text-center text-sm text-[var(--dim)]">
-        {mode === "login" ? "Log in to order faster and track your deliveries." : "Join Daliya for faster checkout, orders and wishlist."}
+        {mode === "login" ? t("Log in to order faster and track your deliveries.") : t("Join Daliya for faster checkout, orders and wishlist.")}
       </p>
       <form
         className="mt-6 space-y-4"
@@ -2926,33 +3010,33 @@ function AuthView({ mode }: { mode: "login" | "register" }) {
         {mode === "register" && (
           <>
             <div>
-              <label htmlFor="auth-name" className={labelCls}>Full Name</label>
+              <label htmlFor="auth-name" className={labelCls}>{t("Full Name")}</label>
               <input id="auth-name" {...FIELDS.register.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Your full name" />
             </div>
             <div>
-              <label htmlFor="auth-phone" className={labelCls}>Phone Number</label>
+              <label htmlFor="auth-phone" className={labelCls}>{t("Phone Number")}</label>
               <input id="auth-phone" {...FIELDS.register.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="01XXXXXXXXX" />
             </div>
           </>
         )}
         <div>
-          <label htmlFor="auth-email" className={labelCls}>Email Address</label>
+          <label htmlFor="auth-email" className={labelCls}>{t("Email Address")}</label>
           <input id="auth-email" {...FIELDS.login.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
         </div>
         <div>
-          <label htmlFor="auth-password" className={labelCls}>Password</label>
+          <label htmlFor="auth-password" className={labelCls}>{t("Password")}</label>
           <input id="auth-password" {...FIELDS.login.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
         </div>
         {error && <p role="alert" className="rounded-lg bg-[#FDECEA] px-4 py-2.5 text-sm font-medium text-[var(--sale)]">{error}</p>}
         <button type="submit" disabled={login.isPending || register.isPending} className="w-full rounded-lg bg-[var(--green)] py-3 text-sm font-semibold text-white transition hover:bg-[var(--green-bright)] disabled:opacity-50">
-          {mode === "login" ? "Log In" : "Create Account"}
+          {mode === "login" ? t("Log In") : t("Create Account")}
         </button>
       </form>
       <p className="mt-5 text-center text-sm text-[var(--dim)]">
         {mode === "login" ? (
-          <>New to Daliya? <button type="button" className="font-semibold text-[var(--orange-deep)]" onClick={() => navigate({ name: "register" })}>Create an account</button></>
+          <>{t("New to Daliya?")} <button type="button" className="font-semibold text-[var(--orange-deep)]" onClick={() => openAuth("register")}>{t("Create an account")}</button></>
         ) : (
-          <>Already have an account? <button type="button" className="font-semibold text-[var(--orange-deep)]" onClick={() => navigate({ name: "login" })}>Log in</button></>
+          <>{t("Already have an account?")} <button type="button" className="font-semibold text-[var(--orange-deep)]" onClick={() => openAuth("login")}>{t("Log in")}</button></>
         )}
       </p>
     </div>
@@ -2963,7 +3047,7 @@ function AuthView({ mode }: { mode: "login" | "register" }) {
 
 function AccountView() {
   const queryClient = useQueryClient();
-  const { user, token, navigate, setToken, showToast } = useStore();
+  const { user, token, navigate, setToken, showToast, t } = useStore();
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
@@ -2998,18 +3082,18 @@ function AccountView() {
     return (
       <div className="fade-up mt-6 rounded-lg bg-white p-8 text-center sm:p-10">
         <UserIcon className="mx-auto h-12 w-12 text-[var(--dim)]" />
-        <h1 className="mt-4 text-xl font-bold">You are browsing as a guest</h1>
+        <h1 className="mt-4 text-xl font-bold">{t("You are browsing as a guest")}</h1>
         <p className="mt-1 text-sm text-[var(--dim)]">Log in to manage your profile, wishlist and saved addresses.</p>
         <div className="mt-5 flex flex-wrap justify-center gap-3">
-          <button type="button" className="rounded-lg bg-[var(--green)] px-6 py-3 text-sm font-semibold text-white" onClick={() => navigate({ name: "login" })}>Log In</button>
-          <button type="button" className="rounded-lg border border-[var(--border)] px-6 py-3 text-sm font-semibold" onClick={() => navigate({ name: "orders" })}>View My Orders</button>
+          <button type="button" className="rounded-lg bg-[var(--green)] px-6 py-3 text-sm font-semibold text-white" onClick={() => navigate({ name: "login" })}>{t("Log In")}</button>
+          <button type="button" className="rounded-lg border border-[var(--border)] px-6 py-3 text-sm font-semibold" onClick={() => navigate({ name: "orders" })}>{t("View My Orders")}</button>
         </div>
       </div>
     );
   }
 
-  const inputCls = "w-full rounded-lg border border-[var(--border)] px-4 py-2.5 text-sm outline-none focus:border-[var(--orange)]";
-  const labelCls = "mb-1.5 block text-[13px] font-semibold";
+  const inputCls = "daliya-input w-full rounded-lg border border-white/40 bg-white px-4 py-2.5 text-sm font-medium text-[#F97316] outline-none placeholder:text-[#F97316]/60";
+  const labelCls = "mb-1.5 block text-[13px] font-semibold text-white";
   const menuBtn = "flex w-full items-center gap-3 rounded-lg bg-white p-4 text-left font-medium hover:shadow";
 
   return (
@@ -3025,7 +3109,7 @@ function AccountView() {
       </div>
       <div className="mt-5 grid gap-4 lg:grid-cols-[1fr_320px]">
         <form
-          className="rounded-lg bg-white p-5 sm:p-6"
+          className="rounded-lg bg-[var(--green)] p-5 text-white shadow-lg sm:p-6"
           onSubmit={(e) => {
             e.preventDefault();
             setError("");
@@ -3034,38 +3118,38 @@ function AccountView() {
             save.mutate();
           }}
         >
-          <h2 className="mb-4 font-bold">Profile Details</h2>
+          <h2 className="mb-4 font-bold text-white">{t("Profile Details")}</h2>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="pf-name" className={labelCls}>Full Name</label>
+              <label htmlFor="pf-name" className={labelCls}>{t("Full Name")}</label>
               <input id="pf-name" {...FIELDS.updateProfile.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
             </div>
             <div>
-              <label htmlFor="pf-phone" className={labelCls}>Phone Number</label>
+              <label htmlFor="pf-phone" className={labelCls}>{t("Phone Number")}</label>
               <input id="pf-phone" {...FIELDS.updateProfile.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} />
             </div>
             <div className="sm:col-span-2">
-              <label htmlFor="pf-address" className={labelCls}>Delivery Address</label>
-              <input id="pf-address" {...FIELDS.updateProfile.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="House, Road, Area, Dhaka" />
+              <label htmlFor="pf-address" className={labelCls}>{t("Delivery Address")}</label>
+              <input id="pf-address" {...FIELDS.updateProfile.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} placeholder={t("House, Road, Area, Dhaka")} />
             </div>
           </div>
           {error && <p role="alert" className="mt-3 rounded-lg bg-[#FDECEA] px-4 py-2.5 text-sm font-medium text-[var(--sale)]">{error}</p>}
-          <button type="submit" disabled={save.isPending} className="mt-5 rounded-lg bg-[var(--green)] px-6 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
-            Save Changes
+          <button type="submit" disabled={save.isPending} className="mt-5 rounded-lg bg-[#F97316] px-6 py-2.5 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-50">
+            {t("Save Changes")}
           </button>
         </form>
         <div className="space-y-3">
           <button type="button" className={menuBtn} onClick={() => navigate({ name: "orders" })}>
-            <Package className="h-5 w-5 text-[var(--green)]" /> My Orders
+            <Package className="h-5 w-5 text-[var(--green)]" /> {t("My Orders")}
           </button>
           <button type="button" className={menuBtn} onClick={() => navigate({ name: "wishlist" })}>
-            <Bookmark className="h-5 w-5 text-[var(--green)]" /> My Wishlist
+            <Bookmark className="h-5 w-5 text-[var(--green)]" /> {t("My Wishlist")}
           </button>
           <button type="button" className={menuBtn} onClick={() => navigate({ name: "cart" })}>
-            <ShoppingBasket className="h-5 w-5 text-[var(--green)]" /> My Cart
+            <ShoppingBasket className="h-5 w-5 text-[var(--green)]" /> {t("My Cart")}
           </button>
           <button type="button" className={`${menuBtn} text-[var(--sale)]`} onClick={() => logout.mutate()}>
-            <LogOut className="h-5 w-5" /> Log Out
+            <LogOut className="h-5 w-5" /> {t("Log Out")}
           </button>
         </div>
       </div>
@@ -3109,12 +3193,12 @@ function OrderCard({ order }: { order: Order }) {
 }
 
 function OrdersView() {
-  const { navigate } = useStore();
+  const { navigate, t } = useStore();
   const ordersQuery = useOrders();
   const orders = ordersQuery.data?.orders ?? [];
   return (
     <div className="fade-up pt-4">
-      <h1 className="text-xl font-bold sm:text-2xl">My Orders</h1>
+      <h1 className="text-xl font-bold sm:text-2xl">{t("My Orders")}</h1>
       {ordersQuery.isPending ? (
         <LogoSpinner label="Loading your orders" />
       ) : orders.length === 0 ? (
@@ -3138,7 +3222,7 @@ function OrdersView() {
 }
 
 function OrderDetailView({ id, justPlaced }: { id: number; justPlaced?: boolean }) {
-  const { navigate } = useStore();
+  const { navigate, t, pn } = useStore();
   const ordersQuery = useOrders();
   const order = ordersQuery.data?.orders.find((o) => o.id === id);
   if (ordersQuery.isPending) return <LogoSpinner label="Loading order" />;
@@ -3155,7 +3239,7 @@ function OrderDetailView({ id, justPlaced }: { id: number; justPlaced?: boolean 
   return (
     <div className="fade-up pt-4">
       <button type="button" onClick={() => navigate({ name: "orders" })} className="mb-4 flex items-center gap-1.5 text-sm font-medium text-[var(--dim)]">
-        <ArrowLeft className="h-4 w-4" /> My Orders
+        <ArrowLeft className="h-4 w-4" /> {t("My Orders")}
       </button>
       {justPlaced && (
         <div className="mb-4 flex items-center gap-3 rounded-lg bg-[var(--green)] p-5 text-white">
@@ -3193,7 +3277,7 @@ function OrderDetailView({ id, justPlaced }: { id: number; justPlaced?: boolean 
         <div className="space-y-4">
           <OrderSummary subtotal={order.subtotal} />
           <section className="rounded-lg bg-white p-5 text-sm">
-            <h3 className="mb-2 font-bold">Delivery Details</h3>
+            <h3 className="mb-2 font-bold">{t("Delivery Details")}</h3>
             <p className="font-medium">{order.name}</p>
             <p className="mt-1 flex items-center gap-1.5 text-[var(--dim)]"><Phone className="h-3.5 w-3.5" /> {order.phone}</p>
             <p className="mt-1 flex items-start gap-1.5 text-[var(--dim)]"><MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {order.address}, {order.city}</p>
@@ -3208,14 +3292,14 @@ function OrderDetailView({ id, justPlaced }: { id: number; justPlaced?: boolean 
 /* -------------------------------- wishlist --------------------------------- */
 
 function WishlistView() {
-  const { products, wishlistIds, user, navigate } = useStore();
+  const { products, wishlistIds, user, navigate, t } = useStore();
   const saved = products.filter((p) => wishlistIds.includes(p.id));
   if (!user) {
     return (
       <div className="fade-up mt-6 rounded-lg bg-white p-8 text-center sm:p-10">
         <Bookmark className="mx-auto h-12 w-12 text-[var(--dim)]" />
-        <h1 className="mt-4 text-xl font-bold">Log in to see your wishlist</h1>
-        <p className="mt-1 text-sm text-[var(--dim)]">Save products you love and find them here.</p>
+        <h1 className="mt-4 text-xl font-bold">{t("Log in to see your wishlist")}</h1>
+        <p className="mt-1 text-sm text-[var(--dim)]">{t("Save products you love and find them here.")}</p>
         <button type="button" className="mt-5 rounded-lg bg-[var(--green)] px-6 py-3 text-sm font-semibold text-white" onClick={() => navigate({ name: "login" })}>
           Log In
         </button>
@@ -3224,7 +3308,7 @@ function WishlistView() {
   }
   return (
     <div className="fade-up pt-4">
-      <h1 className="text-xl font-bold sm:text-2xl">My Wishlist</h1>
+      <h1 className="text-xl font-bold sm:text-2xl">{t("My Wishlist")}</h1>
       {saved.length === 0 ? (
         <div className="mt-6 rounded-lg bg-white p-10 text-center">
           <Bookmark className="mx-auto h-12 w-12 text-[var(--dim)]" />
@@ -3235,7 +3319,7 @@ function WishlistView() {
           </button>
         </div>
       ) : (
-        <div className="mt-4 grid grid-cols-2 gap-3 pb-4 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5">
+        <div className="mt-4 grid grid-cols-2 gap-3 pb-4 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
           {saved.map((p) => (
             <ProductCard key={p.id} product={p} />
           ))}
