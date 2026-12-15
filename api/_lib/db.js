@@ -66,6 +66,16 @@ CREATE TABLE IF NOT EXISTS order_items (
   product_id INTEGER NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL,
   qty INTEGER NOT NULL, image_key TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items (order_id);
+CREATE TABLE IF NOT EXISTS users (
+  id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL,
+  phone TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
 `;
 
 export async function ensureSchema() {

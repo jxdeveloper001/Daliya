@@ -1,18 +1,17 @@
 // Daliya standalone data layer.
 //
-// Login is Google-only via Supabase Auth (see supabase.ts, owner
-// 2026-12-15): there is no email/password account system any more.
-// The signed-in Google user is identified to this layer by a token of
-// the form "google-<supabase user id>"; carts, wishlists, orders,
-// saved phone/address and stock changes live in this browser's
-// localStorage keyed by that id (guests use a guest key, and the guest
-// cart merges into the account cart on login). The catalog is bundled
+// Login is normal phone + name + password (owner, 2026-12-15 night,
+// replacing Google login): the backend issues an opaque session token
+// kept in localStorage "daliya-token" and sent as Bearer. Carts,
+// wishlists, orders, saved phone/address and stock changes are
+// backend-first, falling back to this browser's localStorage keyed by
+// user id (guests use a guest key, and the guest cart merges into the
+// account cart on login). The catalog is bundled
 // in catalog.ts. Checkout supports Cash on Delivery and bKash exactly
 // as the shop presents them (the chosen method is recorded on the
 // order; no payment is taken online).
 
 import { CATALOG, type CatalogProduct } from "./catalog";
-import { getAccessToken } from "./supabase";
 
 const FREE_DELIVERY_THRESHOLD = 2000;
 const DELIVERY_FEE = 60;
@@ -93,9 +92,10 @@ interface StoredOrder extends Omit<Order, "items"> {
 }
 
 interface Store {
-  profiles: Record<string, StoredProfile>; // google user id -> saved details
+  profiles: Record<string, StoredProfile>; // user id -> saved details
+  sessions: Record<string, string>; // session token -> user id (local cache)
   carts: Record<string, { productId: number; qty: number }[]>; // ownerKey -> lines
-  wishlists: Record<string, number[]>; // google user id -> productIds
+  wishlists: Record<string, number[]>; // user id -> productIds
   orders: StoredOrder[];
   stock: Record<string, number>; // productId -> remaining stock (after orders)
   nextOrderId: number;
@@ -104,6 +104,7 @@ interface Store {
 function emptyStore(): Store {
   return {
     profiles: {},
+    sessions: {},
     carts: {},
     wishlists: {},
     orders: [],
@@ -153,13 +154,29 @@ function toProduct(row: CatalogProduct & { id: number }, store: Store): Product 
   };
 }
 
-export function googleIdFromToken(token: string | undefined): string | null {
-  return token && token.startsWith("google-") ? token.slice("google-".length) : null;
+function userIdFromToken(store: Store, token: string | undefined): string | null {
+  if (!token) return null;
+  if (token.startsWith("google-")) return token.slice("google-".length);
+  return store.sessions[token] ?? null;
 }
 
-function ownerKeyFor(_store: Store, token: string | undefined, guestKey: string): string {
-  const googleId = googleIdFromToken(token);
-  return googleId ? `user-${googleId}` : `guest-${guestKey}`;
+function ownerKeyFor(store: Store, token: string | undefined, guestKey: string): string {
+  const userId = userIdFromToken(store, token);
+  return userId ? `user-${userId}` : `guest-${guestKey}`;
+}
+
+/** Cache a backend auth result locally so profile/cart/wishlist keep
+    working from this device if the backend is later unreachable. */
+function cacheAuth(store: Store, token: string, user: User): void {
+  store.sessions[token] = user.id;
+  const existing = store.profiles[user.id];
+  store.profiles[user.id] = {
+    name: user.name || existing?.name || "",
+    email: user.email || existing?.email || "",
+    phone: user.phone || existing?.phone || "",
+    address: user.address || existing?.address || "",
+    avatarUrl: user.avatarUrl || existing?.avatarUrl || "",
+  };
 }
 
 function cartFor(store: Store, ownerKey: string): CartLine[] {
@@ -187,28 +204,15 @@ const localApi = {
     return { products: PRODUCTS.map((p) => toProduct(p, store)) };
   },
 
-  /** Remember the Google profile (name/email/avatar from Supabase)
-      alongside any phone/address the customer saved earlier. */
-  async syncGoogleProfile(args: {
-    token: string;
-    name: string;
-    email: string;
-    avatarUrl: string;
-  }): Promise<{ user: User | null }> {
-    const googleId = googleIdFromToken(args.token);
-    if (!googleId) return { user: null };
-    const store = loadStore();
-    const existing = store.profiles[googleId];
-    const profile: StoredProfile = {
-      name: existing?.name || args.name,
-      email: args.email,
-      phone: existing?.phone ?? "",
-      address: existing?.address ?? "",
-      avatarUrl: args.avatarUrl,
-    };
-    store.profiles[googleId] = profile;
-    saveStore(store);
-    return { user: publicUser(googleId, profile) };
+  /* Real register/login live on the backend (see api wrapper below);
+     there is deliberately no fake local account system. These local
+     stubs only satisfy the shared type and are never used as auth. */
+  async register(_args: { name: string; phone: string; password: string }): Promise<{ token: string; user: User }> {
+    throw new Error("Login is unavailable right now. Please try again soon.");
+  },
+
+  async login(_args: { phone: string; password: string }): Promise<{ token: string; user: User }> {
+    throw new Error("Login is unavailable right now. Please try again soon.");
   },
 
   /** On login, fold the guest cart into the account cart. */
@@ -230,16 +234,17 @@ const localApi = {
     return { lines: cartFor(store, ownerKey) };
   },
 
-  async logout(_args: { token: string }): Promise<{ ok: true }> {
-    // The real sign-out happens in Supabase (supabase.ts); the local
-    // cart/wishlist/orders stay on the device for the next login.
+  async logout(args: { token: string }): Promise<{ ok: true }> {
+    const store = loadStore();
+    delete store.sessions[args.token];
+    saveStore(store);
     return { ok: true };
   },
 
   async getSession(args: { token: string }): Promise<{ user: User | null }> {
-    const googleId = googleIdFromToken(args.token || undefined);
-    if (!googleId) return { user: null };
     const store = loadStore();
+    const googleId = userIdFromToken(store, args.token || undefined);
+    if (!googleId) return { user: null };
     const profile = store.profiles[googleId];
     return { user: profile ? publicUser(googleId, profile) : null };
   },
@@ -250,9 +255,9 @@ const localApi = {
     phone: string;
     address: string;
   }): Promise<{ user: User }> {
-    const googleId = googleIdFromToken(args.token);
-    if (!googleId) throw new Error("Please log in first.");
     const store = loadStore();
+    const googleId = userIdFromToken(store, args.token);
+    if (!googleId) throw new Error("Please log in first.");
     const existing = store.profiles[googleId] ?? {
       name: "", email: "", phone: "", address: "", avatarUrl: "",
     };
@@ -301,7 +306,7 @@ const localApi = {
 
   async getWishlist(args: { token: string }): Promise<{ productIds: number[] }> {
     const store = loadStore();
-    const googleId = googleIdFromToken(args.token || undefined);
+    const googleId = userIdFromToken(store, args.token || undefined);
     if (!googleId) return { productIds: [] };
     return { productIds: store.wishlists[googleId] ?? [] };
   },
@@ -311,7 +316,7 @@ const localApi = {
     productId: number;
   }): Promise<{ productIds: number[] }> {
     const store = loadStore();
-    const googleId = googleIdFromToken(args.token);
+    const googleId = userIdFromToken(store, args.token);
     if (!googleId) throw new Error("Please log in to save items to your wishlist.");
     const key = googleId;
     const ids = store.wishlists[key] ?? [];
@@ -332,7 +337,7 @@ const localApi = {
     paymentMethod: "Cash on Delivery" | "bKash" | "Card";
   }): Promise<{ order: Order }> {
     const store = loadStore();
-    const googleId = googleIdFromToken(args.token || undefined);
+    const googleId = userIdFromToken(store, args.token || undefined);
     const ownerKey = googleId ? `user-${googleId}` : `guest-${args.guestKey}`;
     const lines = cartFor(store, ownerKey);
     if (!lines.length) throw new Error("Your cart is empty.");
@@ -402,7 +407,8 @@ const localApi = {
 // unconfigured/unreachable, so the shop never breaks. Guest cart merges
 // into the account cart on login (server-side when DB is live).
 async function backend<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = await getAccessToken().catch(() => null);
+  const saved = (() => { try { return localStorage.getItem("daliya-token") ?? ""; } catch { return ""; } })();
+  const token = saved && !saved.startsWith("google-") ? saved : null;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 6000);
   try {
@@ -439,24 +445,53 @@ export const api: typeof localApi = {
   seedCatalog: (args) => localApi.seedCatalog(args),
   listProducts: (args) =>
     withFallback(() => backend<{ products: Product[] }>("products"), () => localApi.listProducts(args)),
-  syncGoogleProfile: async (args) => {
-    const local = await localApi.syncGoogleProfile(args);
+  register: async (args) => {
+    let r: { token: string; user: User };
     try {
-      const r = await backend<{ user: User }>("profile", {
-        method: "PUT",
-        body: JSON.stringify({ name: args.name, email: args.email, avatarUrl: args.avatarUrl, phone: local.user?.phone ?? "", address: local.user?.address ?? "" }),
+      r = await backend<{ token: string; user: User }>("auth/register", {
+        method: "POST", body: JSON.stringify(args),
       });
-      return { user: r.user };
-    } catch { return local; }
+    } catch (e) {
+      if (isUnconfigured(e)) throw new Error("Sign up is unavailable right now. Please try again soon.");
+      throw e;
+    }
+    const store = loadStore(); cacheAuth(store, r.token, r.user); saveStore(store);
+    return r;
+  },
+  login: async (args) => {
+    let r: { token: string; user: User };
+    try {
+      r = await backend<{ token: string; user: User }>("auth/login", {
+        method: "POST", body: JSON.stringify(args),
+      });
+    } catch (e) {
+      if (isUnconfigured(e)) throw new Error("Login is unavailable right now. Please try again soon.");
+      throw e;
+    }
+    const store = loadStore(); cacheAuth(store, r.token, r.user); saveStore(store);
+    return r;
   },
   mergeGuestCart: (args) =>
     withFallback(
       () => backend<{ lines: CartLine[] }>("cart/merge", { method: "POST", body: JSON.stringify({ guestKey: args.guestKey }) }),
       () => localApi.mergeGuestCart(args),
     ),
-  logout: (args) => localApi.logout(args),
-  getSession: (args) =>
-    withFallback(() => backend<{ user: User | null }>("profile"), () => localApi.getSession(args)),
+  logout: async (args) => {
+    try { await backend<{ ok: true }>("auth/logout", { method: "POST", body: "{}" }); } catch { /* local clear still happens */ }
+    return localApi.logout(args);
+  },
+  getSession: async (args) => {
+    if (!args.token || args.token.startsWith("google-")) return { user: null };
+    try {
+      const r = await backend<{ user: User }>("auth/me");
+      const store = loadStore(); cacheAuth(store, args.token, r.user); saveStore(store);
+      return { user: r.user };
+    } catch (e) {
+      if (isUnconfigured(e)) return localApi.getSession(args);
+      if (e instanceof Error && /log in/i.test(e.message)) return { user: null };
+      throw e;
+    }
+  },
   updateProfile: (args) =>
     withFallback(
       () => backend<{ user: User }>("profile", { method: "PUT", body: JSON.stringify(args) }),
@@ -486,8 +521,10 @@ export const api: typeof localApi = {
       () => backend<{ lines: CartLine[] }>("cart/item", { method: "PUT", body: JSON.stringify(args) }),
       () => localApi.setCartItem(args),
     ),
-  getWishlist: (args) =>
-    withFallback(() => backend<{ productIds: number[] }>("wishlist"), () => localApi.getWishlist(args)),
+  getWishlist: async (args) => {
+    if (!args.token || args.token.startsWith("google-")) return { productIds: [] };
+    return withFallback(() => backend<{ productIds: number[] }>("wishlist"), () => localApi.getWishlist(args));
+  },
   toggleWishlist: (args) =>
     withFallback(
       () => backend<{ productIds: number[] }>("wishlist/toggle", { method: "POST", body: JSON.stringify(args) }),

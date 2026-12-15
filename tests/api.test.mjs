@@ -9,8 +9,8 @@ const db = newDb();
 const { Pool } = db.adapters.createPg();
 setPoolForTests(new Pool());
 
-const call = (method, url, body) =>
-  handleSafe({ method, url, headers: { "x-forwarded-for": "test" }, body });
+const call = (method, url, body, token) =>
+  handleSafe({ method, url, headers: { "x-forwarded-for": "test", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body });
 
 // health + products (seeded 433)
 let r = await call("GET", "/api/health");
@@ -78,5 +78,44 @@ r = await call("POST", "/api/wishlist/toggle", { productId: banana.id });
 assert.equal(r.status, 401);
 r = await call("GET", "/api/nope");
 assert.equal(r.status, 404);
+
+
+// normal phone+password auth: register / duplicate / login / me / logout
+r = await call("POST", "/api/auth/register", { name: "Test User", phone: "+8801700000001", password: "secret123" });
+assert.equal(r.status, 201);
+assert.equal(r.json.user.name, "Test User");
+assert.equal(r.json.user.phone, "01700000001");
+assert.ok(r.json.token && r.json.token.length >= 32);
+const authToken = r.json.token;
+r = await call("POST", "/api/auth/register", { name: "Dup", phone: "01700000001", password: "secret123" });
+assert.equal(r.status, 409);
+r = await call("POST", "/api/auth/register", { name: "Bad", phone: "01200000001", password: "secret123" });
+assert.equal(r.status, 400);
+r = await call("POST", "/api/auth/register", { name: "Short", phone: "01800000001", password: "123" });
+assert.equal(r.status, 400);
+r = await call("POST", "/api/auth/login", { phone: "01700000001", password: "wrong-pass" });
+assert.equal(r.status, 401);
+r = await call("POST", "/api/auth/login", { phone: "8801700000001", password: "secret123" });
+assert.equal(r.status, 200);
+assert.equal(r.json.user.phone, "01700000001");
+const loginToken = r.json.token;
+r = await call("GET", "/api/auth/me", undefined, loginToken);
+assert.equal(r.status, 200);
+assert.equal(r.json.user.name, "Test User");
+r = await call("GET", "/api/profile", undefined, loginToken);
+assert.equal(r.status, 200);
+assert.equal(r.json.user.phone, "01700000001");
+// signed-in cart/wishlist keyed by user
+r = await call("PUT", "/api/cart/item", { productId: banana.id, qty: 1 }, loginToken);
+assert.equal(r.status, 200); assert.equal(r.json.lines.length, 1);
+r = await call("POST", "/api/wishlist/toggle", { productId: banana.id }, loginToken);
+assert.equal(r.status, 200); assert.deepEqual(r.json.productIds, [banana.id]);
+r = await call("POST", "/api/auth/logout", {}, loginToken);
+assert.equal(r.status, 200);
+r = await call("GET", "/api/auth/me", undefined, loginToken);
+assert.equal(r.status, 401);
+// register token still valid until its own logout
+r = await call("GET", "/api/auth/me", undefined, authToken);
+assert.equal(r.status, 200);
 
 console.log("api tests: all passed");

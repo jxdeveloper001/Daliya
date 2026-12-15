@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS products (
 );
 
 CREATE TABLE IF NOT EXISTS profiles (
-  user_id    TEXT PRIMARY KEY,           -- Supabase Auth user id (Google login)
+  user_id    TEXT PRIMARY KEY,           -- Daliya user id (phone+password account)
   name       TEXT NOT NULL DEFAULT '',
   email      TEXT NOT NULL DEFAULT '',
   phone      TEXT NOT NULL DEFAULT '',
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- owner_key: 'user-<supabase id>' for signed-in customers,
+-- owner_key: 'user-<user id>' for signed-in customers,
 --            'guest-<guest key>' for guests (cart only).
 CREATE TABLE IF NOT EXISTS cart_items (
   owner_key  TEXT NOT NULL,
@@ -73,3 +73,22 @@ CREATE TABLE IF NOT EXISTS order_items (
   image_key  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS order_items_order_idx ON order_items (order_id);
+
+-- Normal login/signup (owner, 2026-12-15): phone + name + password.
+-- password_hash is scrypt$salt$hash (node crypto); sessions store only
+-- the sha256 hash of the bearer token, 30-day expiry.
+CREATE TABLE IF NOT EXISTS users (
+  id            BIGSERIAL PRIMARY KEY,
+  name          TEXT NOT NULL,
+  phone         TEXT UNIQUE NOT NULL,   -- normalized 01[3-9]xxxxxxxx
+  password_hash TEXT NOT NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,          -- sha256(session token)
+  user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);

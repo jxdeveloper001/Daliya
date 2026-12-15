@@ -6,7 +6,6 @@ Home, Leaf, Lock, LogOut, Mail, MapPin, Menu, Minus, Package, Phone, Plus, Rotat
 Search, ShoppingBasket, ShoppingCart, Trash2, Truck, User as UserIcon, X,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
-import { supabase, googleLoginConfigured, profileFromSupabaseUser, signInWithGoogle, signOutGoogle } from "./supabase";
 import { tr, productName, weightLabel as wl, bnNum, takaLang, type Lang } from "./i18n";
 
 import aboutBasketImg from "./assets/hero.webp";
@@ -758,7 +757,7 @@ export function App() {
   const [view, setView] = useState<View>({ name: "home" });
   const [token, setTokenState] = useState(() => {
     const saved = localStorage.getItem("daliya-token") ?? "";
-    return saved.startsWith("google-") ? saved : "";
+    return saved.startsWith("google-") ? "" : saved;
   });
   const [guestKey] = useState(getGuestKey);
   const [toast, setToast] = useState("");
@@ -782,45 +781,9 @@ export function App() {
     else localStorage.removeItem("daliya-token");
   };
 
-  /* Google-only login (owner, 2026-12-15): Supabase holds the real
-     session; we mirror it into the local store token so cart,
-     wishlist and orders key off the Google user. Returning from the
-     Google redirect lands here with a session — guest cart merges in,
-     the modal closes and the URL is cleaned. */
-  useEffect(() => {
-    if (!supabase) return;
-    let welcomed = false;
-    const applySession = async (sessionUser: Parameters<typeof profileFromSupabaseUser>[0] | null) => {
-      if (!sessionUser) { setToken(""); return; }
-      const profile = profileFromSupabaseUser(sessionUser);
-      const googleToken = `google-${profile.id}`;
-      /* Set the token FIRST: profile sync / cart merge are background
-         niceties and must never block the signed-in UI (2026-12-15
-         fix — a slow/failed sync left users looking logged out even
-         though Supabase had created the session). */
-      setToken(googleToken);
-      void (async () => {
-        try { await api.syncGoogleProfile({ token: googleToken, name: profile.name, email: profile.email, avatarUrl: profile.avatarUrl }); } catch { /* ignore */ }
-        try { await api.mergeGuestCart({ token: googleToken, guestKey }); } catch { /* ignore */ }
-        queryClient.invalidateQueries();
-      })();
-      setAuthMode(null);
-      queryClient.invalidateQueries();
-      if (!welcomed) {
-        welcomed = true;
-        showToast(`Welcome, ${profile.name.split(" ")[0]}!`);
-      }
-      if (window.location.search.includes("code=") || window.location.hash.includes("access_token")) {
-        window.history.replaceState(null, "", window.location.pathname);
-      }
-    };
-    supabase.auth.getSession().then(({ data }) => { void applySession(data.session?.user ?? null); });
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      void applySession(session?.user ?? null);
-    });
-    return () => sub.subscription.unsubscribe();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  /* Normal phone+password login (owner, 2026-12-15 night): the
+     session token persists in localStorage and is validated via
+     api.getSession (auth/me) on load. */
 
   const navigate = (next: View) => {
     // Login is a modal over a white-ish blur, never a page (2026-12-14):
@@ -2990,24 +2953,44 @@ function CheckoutView() {
 
 /* ---------------------------------- auth ----------------------------------- */
 
-function GoogleMark() {
-  return (
-    <svg viewBox="0 0 48 48" className="h-5 w-5" aria-hidden="true">
-      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/>
-      <path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
-      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
-      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/>
-    </svg>
-  );
-}
-
-/* Google-only login (owner, 2026-12-15): no email/password form —
-   one Continue with Google button in the same modal-over-blur
-   container. */
-function AuthView({ onDone: _onDone }: { mode: "login" | "register"; onDone?: () => void }) {
-  const { t } = useStore();
+/* Normal login/sign-up (owner, 2026-12-15 night): phone + name +
+   password, replacing Google login, in the same modal-over-blur
+   container with the site green/orange design. */
+function AuthView({ mode, onDone }: { mode: "login" | "register"; onDone?: () => void }) {
+  const { t, setToken, guestKey, showToast } = useStore();
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<"login" | "register">(mode);
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const inputCls = "daliya-input w-full rounded-lg border border-[var(--border)] bg-white px-4 py-3 text-sm font-medium outline-none placeholder:text-[var(--dim)]";
+  const labelCls = "mb-1.5 block text-[13px] font-semibold";
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    if (tab === "register" && !name.trim()) return setError(t("Please enter your name."));
+    if (!phone.trim()) return setError(t("Please enter a valid Bangladeshi phone number."));
+    if (password.length < 6) return setError(t("Password must be at least 6 characters."));
+    setBusy(true);
+    try {
+      const r = tab === "register"
+        ? await api.register({ name: name.trim(), phone: phone.trim(), password })
+        : await api.login({ phone: phone.trim(), password });
+      setToken(r.token);
+      try { await api.mergeGuestCart({ token: r.token, guestKey }); } catch { /* cart merge is best-effort */ }
+      queryClient.invalidateQueries();
+      showToast(`Welcome, ${r.user.name.split(" ")[0]}!`);
+      onDone?.();
+    } catch (err) {
+      setError(err instanceof Error ? t(err.message) : t("Login is unavailable right now. Please try again soon."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-md rounded-lg bg-white p-6 shadow-2xl sm:p-8">
       <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-[#EAF3EC] text-[var(--green)]">
@@ -3015,33 +2998,48 @@ function AuthView({ onDone: _onDone }: { mode: "login" | "register"; onDone?: ()
       </span>
       <h1 className="mt-4 text-center text-xl font-bold">{t("Welcome to Daliya")}</h1>
       <p className="mt-1 text-center text-sm text-[var(--dim)]">
-        {t("Log in with Google to order faster and track your deliveries.")}
+        {t("Log in with your phone number to order faster and track your deliveries.")}
       </p>
-      <button
-        type="button"
-        disabled={busy}
-        onClick={async () => {
-          setError("");
-          if (!googleLoginConfigured) {
-            setError(t("Google login is being set up. Please try again soon."));
-            return;
-          }
-          setBusy(true);
-          try {
-            await signInWithGoogle();
-          } catch (e) {
-            setBusy(false);
-            setError(e instanceof Error ? e.message : t("Google login failed. Please try again."));
-          }
-        }}
-        className="mt-6 flex w-full items-center justify-center gap-3 rounded-lg border border-[var(--border)] bg-white py-3 text-sm font-semibold shadow-sm transition hover:border-[var(--green)] hover:shadow disabled:opacity-50"
-      >
-        <GoogleMark />
-        {busy ? t("Opening Google…") : t("Continue with Google")}
-      </button>
-      {error && <p role="alert" className="mt-4 rounded-lg bg-[#FDECEA] px-4 py-2.5 text-sm font-medium text-[var(--sale)]">{error}</p>}
+      <div className="mt-5 grid grid-cols-2 gap-1 rounded-lg bg-[#F4F6F1] p-1" role="tablist">
+        {(["login", "register"] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="tab"
+            aria-selected={tab === m}
+            onClick={() => { setTab(m); setError(""); }}
+            className={`rounded-lg py-2.5 text-sm font-semibold transition ${tab === m ? "bg-[var(--green)] text-white shadow-sm" : "text-[var(--dim)] hover:text-[var(--green)]"}`}
+          >
+            {m === "login" ? t("Log In") : t("Sign Up")}
+          </button>
+        ))}
+      </div>
+      <form onSubmit={submit} className="mt-5 space-y-4">
+        {tab === "register" && (
+          <div>
+            <label htmlFor="auth-name" className={labelCls}>{t("Full Name")}</label>
+            <input id="auth-name" autoComplete="name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Enter your name")} />
+          </div>
+        )}
+        <div>
+          <label htmlFor="auth-phone" className={labelCls}>{t("Phone Number")}</label>
+          <input id="auth-phone" type="tel" inputMode="tel" autoComplete="tel" className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="01XXXXXXXXX" />
+        </div>
+        <div>
+          <label htmlFor="auth-password" className={labelCls}>{t("Password")}</label>
+          <input id="auth-password" type="password" autoComplete={tab === "register" ? "new-password" : "current-password"} className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={t("At least 6 characters")} />
+        </div>
+        {error && <p role="alert" className="rounded-lg bg-[#FDECEA] px-4 py-2.5 text-sm font-medium text-[var(--sale)]">{error}</p>}
+        <button
+          type="submit"
+          disabled={busy}
+          className="w-full rounded-lg bg-[var(--green)] py-3 text-sm font-bold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
+        >
+          {busy ? t("Please wait…") : tab === "login" ? t("Log In") : t("Create Account")}
+        </button>
+      </form>
       <p className="mt-5 text-center text-xs text-[var(--dim)]">
-        {t("Your wishlist, cart and orders stay saved to your Google account.")}
+        {t("Your wishlist, cart and orders stay saved to your account.")}
       </p>
     </div>
   );
@@ -3073,7 +3071,7 @@ function AccountView() {
     },
   });
   const logout = useMutation({
-    mutationFn: async () => { await signOutGoogle(); await api.logout({ token }); },
+    mutationFn: async () => { await api.logout({ token }); },
     onError: () => {},
     onSuccess: () => {
       setToken("");
@@ -3112,7 +3110,7 @@ function AccountView() {
         )}
         <div>
           <h1 className="text-xl font-bold">{user.name}</h1>
-          <p className="flex items-center gap-1.5 text-sm text-[var(--dim)]"><Mail className="h-4 w-4" /> {user.email}</p>
+          {user.phone ? <p className="flex items-center gap-1.5 text-sm text-[var(--dim)]"><Phone className="h-4 w-4" /> {user.phone}</p> : user.email ? <p className="flex items-center gap-1.5 text-sm text-[var(--dim)]"><Mail className="h-4 w-4" /> {user.email}</p> : null}
         </div>
       </div>
       <div className="mt-5 grid gap-4 lg:grid-cols-[1fr_320px]">

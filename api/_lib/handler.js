@@ -12,11 +12,17 @@
 //   GET  /api/orders/:id        ?guestKey=
 //   GET  /api/profile           (signed-in)
 //   PUT  /api/profile           {name,phone,address,email?,avatarUrl?}
-// Auth: Google-only via Supabase. A Bearer JWT is verified against
-// SUPABASE_URL/auth/v1/user; guests are identified by guestKey (cart and
-// their own orders only). Without DATABASE_URL, writes return
+//   POST /api/auth/register     {name,phone,password}
+//   POST /api/auth/login        {phone,password}
+//   POST /api/auth/logout       (signed-in)
+//   GET  /api/auth/me           (signed-in)
+// Auth: normal phone+password accounts (owner, 2026-12-15). Passwords
+// are scrypt-hashed; sessions are opaque bearer tokens stored hashed.
+// A Supabase JWT is still accepted as a harmless fallback. Guests are
+// identified by guestKey (cart and their own orders only). Without
+// DATABASE_URL, writes return
 // 503 {error:"backend_unconfigured"} and the frontend uses local mode.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { catalogFallback, dbConfigured, ensureSchema, getPool, rowToProduct } from "./db.js";
 
 const FREE_DELIVERY_THRESHOLD = 2000;
@@ -41,9 +47,68 @@ function cleanStr(v, max = 300) {
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 }
 
-async function verifyUser(req) {
+
+export function normalizePhone(v) {
+  let d = cleanStr(v, 32).replace(/[\s()-]/g, "");
+  if (d.startsWith("+880")) d = "0" + d.slice(4);
+  else if (d.startsWith("880")) d = "0" + d.slice(3);
+  return /^01[3-9]\d{8}$/.test(d) ? d : null;
+}
+
+function hashPassword(password) {
+  const salt = randomBytes(16);
+  const hash = scryptSync(password, salt, 64);
+  return `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
+}
+
+function checkPassword(password, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+  try {
+    const expected = Buffer.from(parts[2], "hex");
+    const actual = scryptSync(password, Buffer.from(parts[1], "hex"), expected.length);
+    return timingSafeEqual(actual, expected);
+  } catch { return false; }
+}
+
+const tokenHash = (token) => createHash("sha256").update(token).digest("hex");
+
+function bearerToken(req) {
   const auth = req.headers?.authorization ?? req.headers?.Authorization ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  return auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+}
+
+async function createSession(pool, userRow) {
+  const token = randomBytes(32).toString("base64url");
+  await pool.query(
+    "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1,$2, now() + interval '30 days')",
+    [tokenHash(token), userRow.id],
+  );
+  return token;
+}
+
+function publicAuthUser(u, profile) {
+  return {
+    id: String(u.id), name: profile?.name || u.name, email: profile?.email ?? "",
+    phone: profile?.phone || u.phone, address: profile?.address ?? "",
+    avatarUrl: profile?.avatar_url ?? "",
+  };
+}
+
+async function verifySession(pool, req) {
+  const token = bearerToken(req);
+  if (!token || token.startsWith("google-")) return null;
+  const { rows } = await pool.query(
+    `SELECT u.id, u.name, u.phone FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token_hash = $1 AND s.expires_at > now()`,
+    [tokenHash(token)],
+  );
+  const u = rows[0];
+  return u ? { id: String(u.id), name: u.name, phone: u.phone, email: "", avatarUrl: "" } : null;
+}
+
+async function verifyUser(req) {
+  const token = bearerToken(req);
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const anonKey = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
   if (!token || !supabaseUrl || !anonKey) return null;
@@ -119,9 +184,71 @@ export async function handle(req) {
   if (!dbConfigured()) throw new HttpError(503, "backend_unconfigured");
   await ensureSchema();
   const pool = getPool();
-  const user = await verifyUser(req);
+  const user = (await verifySession(pool, req)) ?? (await verifyUser(req));
   const guestKey = cleanStr(body.guestKey || url.searchParams.get("guestKey") || "", 128);
   const ownerKey = user ? `user-${user.id}` : guestOwnerKey(guestKey);
+
+
+  if (path === "auth/register" && method === "POST") {
+    const name = cleanStr(body.name, 120);
+    const phone = normalizePhone(body.phone);
+    const password = typeof body.password === "string" ? body.password : "";
+    if (!name) throw new HttpError(400, "Please enter your name.");
+    if (!phone) throw new HttpError(400, "Please enter a valid Bangladeshi phone number.");
+    if (password.length < 6) throw new HttpError(400, "Password must be at least 6 characters.");
+    const { rows: existing } = await pool.query("SELECT id FROM users WHERE phone = $1", [phone]);
+    if (existing[0]) throw new HttpError(409, "An account with this phone number already exists. Please log in.");
+    let userRow;
+    try {
+      const { rows } = await pool.query(
+        "INSERT INTO users (name, phone, password_hash) VALUES ($1,$2,$3) RETURNING id, name, phone",
+        [name, phone, hashPassword(password)],
+      );
+      userRow = rows[0];
+    } catch (e) {
+      if (e?.code === "23505") throw new HttpError(409, "An account with this phone number already exists. Please log in.");
+      throw e;
+    }
+    await pool.query(
+      `INSERT INTO profiles (user_id, name, phone) VALUES ($1,$2,$3)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [String(userRow.id), name, phone],
+    );
+    const token = await createSession(pool, userRow);
+    return { status: 201, json: { token, user: publicAuthUser(userRow) } };
+  }
+
+  if (path === "auth/login" && method === "POST") {
+    const phone = normalizePhone(body.phone);
+    const password = typeof body.password === "string" ? body.password : "";
+    if (!phone) throw new HttpError(400, "Please enter a valid Bangladeshi phone number.");
+    if (!password) throw new HttpError(400, "Please enter your password.");
+    const { rows } = await pool.query("SELECT * FROM users WHERE phone = $1", [phone]);
+    const u = rows[0];
+    if (!u || !checkPassword(password, u.password_hash)) {
+      throw new HttpError(401, "Phone number or password is incorrect.");
+    }
+    const { rows: prof } = await pool.query("SELECT * FROM profiles WHERE user_id = $1", [String(u.id)]);
+    const token = await createSession(pool, u);
+    return { status: 200, json: { token, user: publicAuthUser(u, prof[0]) } };
+  }
+
+  if (path === "auth/logout" && method === "POST") {
+    const token = bearerToken(req);
+    if (token) await pool.query("DELETE FROM sessions WHERE token_hash = $1", [tokenHash(token)]);
+    return { status: 200, json: { ok: true } };
+  }
+
+  if (path === "auth/me" && method === "GET") {
+    if (!user) throw new HttpError(401, "Please log in first.");
+    const { rows } = await pool.query("SELECT * FROM profiles WHERE user_id = $1", [user.id]);
+    const p = rows[0];
+    return { status: 200, json: { user: {
+      id: user.id, name: p?.name || user.name, email: p?.email || user.email,
+      phone: p?.phone || user.phone || "", address: p?.address ?? "",
+      avatarUrl: p?.avatar_url || user.avatarUrl,
+    } } };
+  }
 
   if (path === "cart" && method === "GET") {
     if (!ownerKey) throw new HttpError(400, "guestKey is required.");
@@ -191,7 +318,7 @@ export async function handle(req) {
   if (path === "orders" && method === "POST") {
     if (!ownerKey) throw new HttpError(400, "guestKey is required.");
     const name = cleanStr(body.name, 120);
-    const phone = cleanStr(body.phone, 32);
+    const phone = cleanStr(body.phone, 32) || user.phone || "";
     const address = cleanStr(body.address, 500);
     const city = cleanStr(body.city, 80);
     const paymentMethod = cleanStr(body.paymentMethod, 40);
@@ -271,7 +398,7 @@ export async function handle(req) {
     const p = rows[0];
     return { status: 200, json: { user: {
       id: user.id, name: p?.name || user.name, email: p?.email || user.email,
-      phone: p?.phone ?? "", address: p?.address ?? "",
+      phone: p?.phone || user.phone || "", address: p?.address ?? "",
       avatarUrl: p?.avatar_url || user.avatarUrl,
     } } };
   }
@@ -279,7 +406,7 @@ export async function handle(req) {
   if (path === "profile" && method === "PUT") {
     if (!user) throw new HttpError(401, "Please log in first.");
     const name = cleanStr(body.name, 120) || user.name;
-    const phone = cleanStr(body.phone, 32);
+    const phone = cleanStr(body.phone, 32) || user.phone || "";
     const address = cleanStr(body.address, 500);
     const email = user.email || cleanStr(body.email, 200);
     const avatarUrl = user.avatarUrl || cleanStr(body.avatarUrl, 500);

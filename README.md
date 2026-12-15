@@ -94,34 +94,17 @@ To convert the repo to plain binary images later, run
 `npm run decode-assets`, commit `src/assets/` and `public/favicon.webp`,
 remove the two gitignore lines for them, and delete `assets-b64/`.
 
-## Google-only login (Supabase Auth)
+## Normal login / sign-up (phone + name + password)
 
-Login is Google only — there is no email/password account system.
-The browser uses `@supabase/supabase-js` (PKCE) with two public env
-vars, set in Vercel (Production) and in a local `.env.local`
-(gitignored; see `.env.example`):
-
-- `VITE_SUPABASE_URL`
-- `VITE_SUPABASE_ANON_KEY` (anon / publishable key — safe in browser)
-
-Setup (one-time, in dashboards):
-1. Supabase: create a project named `daliya` (free tier). Authentication
-   → Providers → Google: enable, paste the Google OAuth Client ID and
-   Client Secret (secret goes only here, never into this repo).
-   Authentication → URL Configuration: Site URL
-   `https://daliya-lake.vercel.app`, redirect URLs
-   `https://daliya-lake.vercel.app` and `http://localhost:5173`.
-2. Google Cloud Console: OAuth consent screen (External, app name
-   Daliya), then Credentials → OAuth client ID (Web application) with
-   authorized redirect URI
-   `https://<project-ref>.supabase.co/auth/v1/callback`.
-3. Vercel: add the two env vars above to the `daliya` project, then
-   redeploy.
-
-Until the env vars exist, the login modal says Google login is being
-set up instead of pretending to work. Cart/wishlist/orders are keyed
-by the Google user id in localStorage; the guest cart merges into the
-account cart on login.
+Login is a normal account system (owner, 2026-12-15 night, replacing
+Google login): sign up with name + Bangladeshi phone number +
+password, log in with phone + password. Passwords are scrypt-hashed
+server-side; sessions are opaque bearer tokens stored hashed in
+Postgres (30-day expiry), kept in the browser's localStorage. No
+Google/Supabase Auth env vars are needed for login any more (the
+database itself still lives on Supabase Postgres via `DATABASE_URL`).
+Cart/wishlist/orders are keyed by the account user id; the guest cart
+merges into the account cart on login.
 
 ## Backend API
 
@@ -130,13 +113,15 @@ Vercel Functions in `api/` + Postgres (`DATABASE_URL`, server-only):
 `PUT /api/cart/item`, `POST /api/cart/merge`), wishlist
 (`GET /api/wishlist`, `POST /api/wishlist/toggle`), orders
 (`POST/GET /api/orders`, `GET /api/orders/:id`), profile
-(`GET/PUT /api/profile`). Google-login JWTs (Supabase) are verified
-server-side; guests use a hashed guest key for cart/orders. Schema in
+(`GET/PUT /api/profile`), auth (`POST /api/auth/register`,
+`POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`).
+Session bearer tokens are verified server-side; guests use a hashed
+guest key for cart/orders. Schema in
 `db/schema.sql`; tables auto-create and products auto-seed (433) on
 first request once `DATABASE_URL` is set. Without it the API reports
 `db:"unconfigured"` and the frontend falls back to bundled catalog +
 localStorage. Tests: `npm run test:api` (in-memory Postgres).
-Env (Vercel + `.env.local` only): `DATABASE_URL`, `SUPABASE_URL`,
-`SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+Env (Vercel + `.env.local` only): `DATABASE_URL` (the old Supabase
+Auth vars are no longer required).
 
 Backend env configured 2026-12-15 (Supabase + Vercel Production env vars set; redeploy triggered by this commit).
