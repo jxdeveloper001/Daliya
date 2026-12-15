@@ -794,9 +794,16 @@ export function App() {
       if (!sessionUser) { setToken(""); return; }
       const profile = profileFromSupabaseUser(sessionUser);
       const googleToken = `google-${profile.id}`;
-      await api.syncGoogleProfile({ token: googleToken, name: profile.name, email: profile.email, avatarUrl: profile.avatarUrl });
-      await api.mergeGuestCart({ token: googleToken, guestKey });
+      /* Set the token FIRST: profile sync / cart merge are background
+         niceties and must never block the signed-in UI (2026-12-15
+         fix — a slow/failed sync left users looking logged out even
+         though Supabase had created the session). */
       setToken(googleToken);
+      void (async () => {
+        try { await api.syncGoogleProfile({ token: googleToken, name: profile.name, email: profile.email, avatarUrl: profile.avatarUrl }); } catch { /* ignore */ }
+        try { await api.mergeGuestCart({ token: googleToken, guestKey }); } catch { /* ignore */ }
+        queryClient.invalidateQueries();
+      })();
       setAuthMode(null);
       queryClient.invalidateQueries();
       if (!welcomed) {
