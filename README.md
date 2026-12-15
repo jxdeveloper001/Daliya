@@ -138,3 +138,5 @@ first request once `DATABASE_URL` is set. Without it the API reports
 localStorage. Tests: `npm run test:api` (in-memory Postgres).
 Env (Vercel + `.env.local` only): `DATABASE_URL`, `SUPABASE_URL`,
 `SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+
+Backend env configured 2026-12-15 (Supabase + Vercel Production env vars set; redeploy triggered by this commit).
