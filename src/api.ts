@@ -12,6 +12,7 @@
 // order; no payment is taken online).
 
 import { CATALOG, type CatalogProduct } from "./catalog";
+import { getAccessToken } from "./supabase";
 
 const FREE_DELIVERY_THRESHOLD = 2000;
 const DELIVERY_FEE = 60;
@@ -175,7 +176,7 @@ function publicUser(id: string, profile: StoredProfile): User {
   return { id, ...profile };
 }
 
-export const api = {
+const localApi = {
   async seedCatalog(_args: Record<string, never>): Promise<{ seeded: boolean; count: number }> {
     // The full catalog is bundled with the site; nothing to seed.
     return { seeded: false, count: PRODUCTS.length };
@@ -393,4 +394,113 @@ export const api = {
       })),
     };
   },
+};
+
+// ---------------------------------------------------------------------------
+// Backend-first wrapper: talk to the Daliya API (/api/*, Vercel Functions +
+// Postgres) and fall back to the local store above whenever the backend is
+// unconfigured/unreachable, so the shop never breaks. Guest cart merges
+// into the account cart on login (server-side when DB is live).
+async function backend<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = await getAccessToken().catch(() => null);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const r = await fetch(`/api/${path}`, {
+      ...init,
+      signal: ctrl.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+    const json = (await r.json().catch(() => ({}))) as { error?: string } & T;
+    if (!r.ok) throw new Error(json.error || `API ${r.status}`);
+    return json;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const isUnconfigured = (e: unknown) =>
+  e instanceof Error && (e.message === "backend_unconfigured" || e.name === "AbortError" || e instanceof TypeError);
+
+async function withFallback<T>(remote: () => Promise<T>, local: () => Promise<T>): Promise<T> {
+  try {
+    return await remote();
+  } catch (e) {
+    if (isUnconfigured(e)) return local();
+    throw e;
+  }
+}
+
+export const api: typeof localApi = {
+  seedCatalog: (args) => localApi.seedCatalog(args),
+  listProducts: (args) =>
+    withFallback(() => backend<{ products: Product[] }>("products"), () => localApi.listProducts(args)),
+  syncGoogleProfile: async (args) => {
+    const local = await localApi.syncGoogleProfile(args);
+    try {
+      const r = await backend<{ user: User }>("profile", {
+        method: "PUT",
+        body: JSON.stringify({ name: args.name, email: args.email, avatarUrl: args.avatarUrl, phone: local.user?.phone ?? "", address: local.user?.address ?? "" }),
+      });
+      return { user: r.user };
+    } catch { return local; }
+  },
+  mergeGuestCart: (args) =>
+    withFallback(
+      () => backend<{ lines: CartLine[] }>("cart/merge", { method: "POST", body: JSON.stringify({ guestKey: args.guestKey }) }),
+      () => localApi.mergeGuestCart(args),
+    ),
+  logout: (args) => localApi.logout(args),
+  getSession: (args) =>
+    withFallback(() => backend<{ user: User | null }>("profile"), () => localApi.getSession(args)),
+  updateProfile: (args) =>
+    withFallback(
+      () => backend<{ user: User }>("profile", { method: "PUT", body: JSON.stringify(args) }),
+      () => localApi.updateProfile(args),
+    ),
+  getCart: async (args) => {
+    try {
+      const remote = await backend<{ lines: CartLine[] }>(`cart?guestKey=${encodeURIComponent(args.guestKey)}`);
+      if (remote.lines.length) return remote;
+      // First run against a fresh backend: carry the local cart over.
+      const local = await localApi.getCart(args);
+      let lines = remote.lines;
+      for (const l of local.lines) {
+        lines = (await backend<{ lines: CartLine[] }>("cart/item", {
+          method: "PUT",
+          body: JSON.stringify({ guestKey: args.guestKey, productId: l.product.id, qty: l.qty }),
+        })).lines;
+      }
+      return { lines };
+    } catch (e) {
+      if (isUnconfigured(e)) return localApi.getCart(args);
+      throw e;
+    }
+  },
+  setCartItem: (args) =>
+    withFallback(
+      () => backend<{ lines: CartLine[] }>("cart/item", { method: "PUT", body: JSON.stringify(args) }),
+      () => localApi.setCartItem(args),
+    ),
+  getWishlist: (args) =>
+    withFallback(() => backend<{ productIds: number[] }>("wishlist"), () => localApi.getWishlist(args)),
+  toggleWishlist: (args) =>
+    withFallback(
+      () => backend<{ productIds: number[] }>("wishlist/toggle", { method: "POST", body: JSON.stringify(args) }),
+      () => localApi.toggleWishlist(args),
+    ),
+  placeOrder: (args) =>
+    withFallback(
+      () => backend<{ order: Order }>("orders", { method: "POST", body: JSON.stringify(args) }),
+      () => localApi.placeOrder(args),
+    ),
+  listOrders: (args) =>
+    withFallback(
+      () => backend<{ orders: Order[] }>(`orders?guestKey=${encodeURIComponent(args.guestKey)}`),
+      () => localApi.listOrders(args),
+    ),
 };

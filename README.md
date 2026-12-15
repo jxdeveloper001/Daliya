@@ -122,3 +122,19 @@ Until the env vars exist, the login modal says Google login is being
 set up instead of pretending to work. Cart/wishlist/orders are keyed
 by the Google user id in localStorage; the guest cart merges into the
 account cart on login.
+
+## Backend API
+
+Vercel Functions in `api/` + Postgres (`DATABASE_URL`, server-only):
+`GET /api/health`, `GET /api/products`, cart (`GET /api/cart`,
+`PUT /api/cart/item`, `POST /api/cart/merge`), wishlist
+(`GET /api/wishlist`, `POST /api/wishlist/toggle`), orders
+(`POST/GET /api/orders`, `GET /api/orders/:id`), profile
+(`GET/PUT /api/profile`). Google-login JWTs (Supabase) are verified
+server-side; guests use a hashed guest key for cart/orders. Schema in
+`db/schema.sql`; tables auto-create and products auto-seed (433) on
+first request once `DATABASE_URL` is set. Without it the API reports
+`db:"unconfigured"` and the frontend falls back to bundled catalog +
+localStorage. Tests: `npm run test:api` (in-memory Postgres).
+Env (Vercel + `.env.local` only): `DATABASE_URL`, `SUPABASE_URL`,
+`SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.

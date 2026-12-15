@@ -3,15 +3,18 @@
     "@supabase/supabase-js": "^2.120.0",
     "@tanstack/react-query": "^5.100.10",
     "lucide-react": "^1.89.0",
+    "pg": "^8.23.1",
     "react": "^19.2.5",
     "react-dom": "^19.2.5"
   },
-  "description": "Daliya — fresh grocery e-commerce for Bangladesh. Vegetables, fruits, rice, dairy, meat, fish and pantry essentials with prices in Taka, cart, checkout (Cash on Delivery / bKash), accounts, wishlist and orders.",
+  "description": "Daliya \u2014 fresh grocery e-commerce for Bangladesh. Vegetables, fruits, rice, dairy, meat, fish and pantry essentials with prices in Taka, cart, checkout (Cash on Delivery / bKash), accounts, wishlist and orders.",
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.13",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^4.4.1",
+    "pg-mem": "^3.0.14",
     "tailwindcss": "^4.1.13",
     "typescript": "^5.6.3",
     "vite": "^6.3.5"
@@ -22,7 +25,9 @@
     "build": "node scripts/decode-assets.mjs && tsc --noEmit && vite build",
     "dev": "node scripts/decode-assets.mjs && vite",
     "preview": "vite preview",
-    "decode-assets": "node scripts/decode-assets.mjs"
+    "decode-assets": "node scripts/decode-assets.mjs",
+    "test:api": "node tests/api.test.mjs",
+    "gen:catalog": "node scripts/gen-catalog-json.mjs"
   },
   "type": "module",
   "version": "1.0.0"
