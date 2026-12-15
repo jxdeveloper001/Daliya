@@ -6,6 +6,7 @@ Home, Leaf, Lock, LogOut, Mail, MapPin, Menu, Minus, Package, Phone, Plus, Rotat
 Search, ShoppingBasket, ShoppingCart, Trash2, Truck, User as UserIcon, X,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
+import { supabase, googleLoginConfigured, profileFromSupabaseUser, signInWithGoogle, signOutGoogle } from "./supabase";
 import { tr, productName, weightLabel as wl, bnNum, takaLang, type Lang } from "./i18n";
 
 import aboutBasketImg from "./assets/hero.webp";
@@ -419,7 +420,7 @@ import croissantImg from "./assets/croissant.jpg";
 import driedMangoImg from "./assets/dried-mango.jpg";
 
 /* Form field limits — the same limits the Daliya store actions enforce
-   (name 2-80, phone 6-20, email max 120, password 6-100, address max 300,
+   (name 2-80, phone 6-20, address max 300,
    city 2-60, quantity 0-99), applied to the inputs directly. */
 const FIELDS = {
   setCartItem: { qty: { type: "number", min: 0, max: 99, step: 1, required: true } },
@@ -428,14 +429,6 @@ const FIELDS = {
     phone: { type: "text", minLength: 6, maxLength: 20, required: true },
     address: { type: "text", minLength: 8, maxLength: 300, required: true },
     city: { type: "text", minLength: 2, maxLength: 60, required: true },
-  },
-  register: {
-    name: { type: "text", minLength: 2, maxLength: 80, required: true },
-    phone: { type: "text", minLength: 6, maxLength: 20, required: true },
-  },
-  login: {
-    email: { type: "email", maxLength: 120, required: true },
-    password: { type: "password", minLength: 6, maxLength: 100, required: true },
   },
   updateProfile: {
     name: { type: "text", minLength: 2, maxLength: 80, required: true },
@@ -763,7 +756,10 @@ function readProductsCache(): { products: Product[] } | undefined {
 export function App() {
   const queryClient = useQueryClient();
   const [view, setView] = useState<View>({ name: "home" });
-  const [token, setTokenState] = useState(() => localStorage.getItem("daliya-token") ?? "");
+  const [token, setTokenState] = useState(() => {
+    const saved = localStorage.getItem("daliya-token") ?? "";
+    return saved.startsWith("google-") ? saved : "";
+  });
   const [guestKey] = useState(getGuestKey);
   const [toast, setToast] = useState("");
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -785,6 +781,39 @@ export function App() {
     if (next) localStorage.setItem("daliya-token", next);
     else localStorage.removeItem("daliya-token");
   };
+
+  /* Google-only login (owner, 2026-12-15): Supabase holds the real
+     session; we mirror it into the local store token so cart,
+     wishlist and orders key off the Google user. Returning from the
+     Google redirect lands here with a session — guest cart merges in,
+     the modal closes and the URL is cleaned. */
+  useEffect(() => {
+    if (!supabase) return;
+    let welcomed = false;
+    const applySession = async (sessionUser: Parameters<typeof profileFromSupabaseUser>[0] | null) => {
+      if (!sessionUser) { setToken(""); return; }
+      const profile = profileFromSupabaseUser(sessionUser);
+      const googleToken = `google-${profile.id}`;
+      await api.syncGoogleProfile({ token: googleToken, name: profile.name, email: profile.email, avatarUrl: profile.avatarUrl });
+      await api.mergeGuestCart({ token: googleToken, guestKey });
+      setToken(googleToken);
+      setAuthMode(null);
+      queryClient.invalidateQueries();
+      if (!welcomed) {
+        welcomed = true;
+        showToast(`Welcome, ${profile.name.split(" ")[0]}!`);
+      }
+      if (window.location.search.includes("code=") || window.location.hash.includes("access_token")) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+    };
+    supabase.auth.getSession().then(({ data }) => { void applySession(data.session?.user ?? null); });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      void applySession(session?.user ?? null);
+    });
+    return () => sub.subscription.unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const navigate = (next: View) => {
     // Login is a modal over a white-ish blur, never a page (2026-12-14):
@@ -2954,90 +2983,58 @@ function CheckoutView() {
 
 /* ---------------------------------- auth ----------------------------------- */
 
-function AuthView({ mode, onDone }: { mode: "login" | "register"; onDone?: () => void }) {
-  const queryClient = useQueryClient();
-  const { navigate, setToken, showToast, t, openAuth } = useStore();
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [password, setPassword] = useState("");
+function GoogleMark() {
+  return (
+    <svg viewBox="0 0 48 48" className="h-5 w-5" aria-hidden="true">
+      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/>
+      <path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
+      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/>
+    </svg>
+  );
+}
+
+/* Google-only login (owner, 2026-12-15): no email/password form —
+   one Continue with Google button in the same modal-over-blur
+   container. */
+function AuthView({ onDone: _onDone }: { mode: "login" | "register"; onDone?: () => void }) {
+  const { t } = useStore();
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  const finish = (data: { token: string; user: User }) => {
-    setToken(data.token);
-    queryClient.invalidateQueries();
-    showToast(`Welcome${mode === "register" ? " to Daliya" : " back"}, ${data.user.name.split(" ")[0]}!`);
-    onDone?.();
-    navigate({ name: "account" });
-  };
-
-  const login = useMutation({
-    mutationFn: async () => await api.login({ email: email.trim(), password }),
-    onError: (e) => setError(e.message),
-    onSuccess: finish,
-  });
-  const register = useMutation({
-    mutationFn: async () => await api.register({ name: name.trim(), email: email.trim(), phone: phone.trim(), password }),
-    onError: (e) => setError(e.message),
-    onSuccess: finish,
-  });
-
-  const inputCls = "daliya-input w-full rounded-lg border border-[var(--border)] px-4 py-2.5 text-sm outline-none";
-  const labelCls = "mb-1.5 block text-[13px] font-semibold";
-
   return (
     <div className="mx-auto max-w-md rounded-lg bg-white p-6 shadow-2xl sm:p-8">
       <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-[#EAF3EC] text-[var(--green)]">
         <Lock className="h-6 w-6" />
       </span>
-      <h1 className="mt-4 text-center text-xl font-bold">{mode === "login" ? t("Welcome back") : t("Create your account")}</h1>
+      <h1 className="mt-4 text-center text-xl font-bold">{t("Welcome to Daliya")}</h1>
       <p className="mt-1 text-center text-sm text-[var(--dim)]">
-        {mode === "login" ? t("Log in to order faster and track your deliveries.") : t("Join Daliya for faster checkout, orders and wishlist.")}
+        {t("Log in with Google to order faster and track your deliveries.")}
       </p>
-      <form
-        className="mt-6 space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
+      <button
+        type="button"
+        disabled={busy}
+        onClick={async () => {
           setError("");
-          if (mode === "register" && name.trim().length < 2) return setError("Please enter your full name.");
-          if (!email.includes("@")) return setError("Please enter a valid email address.");
-          if (mode === "register" && phone.trim().length < 6) return setError("Please enter a valid phone number.");
-          if (password.length < 6) return setError("Password must be at least 6 characters.");
-          if (mode === "login") login.mutate();
-          else register.mutate();
+          if (!googleLoginConfigured) {
+            setError(t("Google login is being set up. Please try again soon."));
+            return;
+          }
+          setBusy(true);
+          try {
+            await signInWithGoogle();
+          } catch (e) {
+            setBusy(false);
+            setError(e instanceof Error ? e.message : t("Google login failed. Please try again."));
+          }
         }}
+        className="mt-6 flex w-full items-center justify-center gap-3 rounded-lg border border-[var(--border)] bg-white py-3 text-sm font-semibold shadow-sm transition hover:border-[var(--green)] hover:shadow disabled:opacity-50"
       >
-        {mode === "register" && (
-          <>
-            <div>
-              <label htmlFor="auth-name" className={labelCls}>{t("Full Name")}</label>
-              <input id="auth-name" {...FIELDS.register.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Your full name" />
-            </div>
-            <div>
-              <label htmlFor="auth-phone" className={labelCls}>{t("Phone Number")}</label>
-              <input id="auth-phone" {...FIELDS.register.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="01XXXXXXXXX" />
-            </div>
-          </>
-        )}
-        <div>
-          <label htmlFor="auth-email" className={labelCls}>{t("Email Address")}</label>
-          <input id="auth-email" {...FIELDS.login.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
-        </div>
-        <div>
-          <label htmlFor="auth-password" className={labelCls}>{t("Password")}</label>
-          <input id="auth-password" {...FIELDS.login.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
-        </div>
-        {error && <p role="alert" className="rounded-lg bg-[#FDECEA] px-4 py-2.5 text-sm font-medium text-[var(--sale)]">{error}</p>}
-        <button type="submit" disabled={login.isPending || register.isPending} className="w-full rounded-lg bg-[var(--green)] py-3 text-sm font-semibold text-white transition hover:bg-[var(--green-bright)] disabled:opacity-50">
-          {mode === "login" ? t("Log In") : t("Create Account")}
-        </button>
-      </form>
-      <p className="mt-5 text-center text-sm text-[var(--dim)]">
-        {mode === "login" ? (
-          <>{t("New to Daliya?")} <button type="button" className="font-semibold text-[var(--orange-deep)]" onClick={() => openAuth("register")}>{t("Create an account")}</button></>
-        ) : (
-          <>{t("Already have an account?")} <button type="button" className="font-semibold text-[var(--orange-deep)]" onClick={() => openAuth("login")}>{t("Log in")}</button></>
-        )}
+        <GoogleMark />
+        {busy ? t("Opening Google…") : t("Continue with Google")}
+      </button>
+      {error && <p role="alert" className="mt-4 rounded-lg bg-[#FDECEA] px-4 py-2.5 text-sm font-medium text-[var(--sale)]">{error}</p>}
+      <p className="mt-5 text-center text-xs text-[var(--dim)]">
+        {t("Your wishlist, cart and orders stay saved to your Google account.")}
       </p>
     </div>
   );
@@ -3069,7 +3066,7 @@ function AccountView() {
     },
   });
   const logout = useMutation({
-    mutationFn: async () => await api.logout({ token }),
+    mutationFn: async () => { await signOutGoogle(); await api.logout({ token }); },
     onError: () => {},
     onSuccess: () => {
       setToken("");
@@ -3099,9 +3096,13 @@ function AccountView() {
   return (
     <div className="fade-up pt-4">
       <div className="flex items-center gap-4">
-        <span className="flex h-14 w-14 items-center justify-center rounded-lg bg-[#F97316] text-xl font-bold text-white">
-          {user.name.slice(0, 1).toUpperCase()}
-        </span>
+        {user.avatarUrl ? (
+          <img src={user.avatarUrl} alt={user.name} className="h-14 w-14 rounded-lg object-cover" referrerPolicy="no-referrer" />
+        ) : (
+          <span className="flex h-14 w-14 items-center justify-center rounded-lg bg-[#F97316] text-xl font-bold text-white">
+            {user.name.slice(0, 1).toUpperCase()}
+          </span>
+        )}
         <div>
           <h1 className="text-xl font-bold">{user.name}</h1>
           <p className="flex items-center gap-1.5 text-sm text-[var(--dim)]"><Mail className="h-4 w-4" /> {user.email}</p>

@@ -1,19 +1,15 @@
 // Daliya standalone data layer.
 //
-// This is the same store API the Daliya site was built against
-// (seedCatalog, listProducts, register, login, logout, getSession,
-// updateProfile, getCart, setCartItem, getWishlist, toggleWishlist,
-// placeOrder, listOrders) with the same arguments, responses, validation
-// messages and rules — but backed by the bundled catalog in catalog.ts
-// and the browser's localStorage instead of a server database, so the
-// site runs anywhere static hosting works (e.g. Vercel) with no backend
-// and no environment variables.
-//
-// Accounts, sessions, carts, wishlists, orders and stock changes live in
-// this browser only. Passwords are stored as SHA-256 hashes, never in
-// plain text. Checkout supports Cash on Delivery and bKash exactly as
-// the shop presents them (the chosen method is recorded on the order;
-// no payment is taken online).
+// Login is Google-only via Supabase Auth (see supabase.ts, owner
+// 2026-12-15): there is no email/password account system any more.
+// The signed-in Google user is identified to this layer by a token of
+// the form "google-<supabase user id>"; carts, wishlists, orders,
+// saved phone/address and stock changes live in this browser's
+// localStorage keyed by that id (guests use a guest key, and the guest
+// cart merges into the account cart on login). The catalog is bundled
+// in catalog.ts. Checkout supports Cash on Delivery and bKash exactly
+// as the shop presents them (the chosen method is recorded on the
+// order; no payment is taken online).
 
 import { CATALOG, type CatalogProduct } from "./catalog";
 
@@ -38,11 +34,12 @@ export interface Product {
 }
 
 export interface User {
-  id: number;
+  id: string;
   name: string;
   email: string;
   phone: string;
   address: string;
+  avatarUrl: string;
 }
 
 export interface CartLine {
@@ -80,36 +77,36 @@ export type ApiResponse<T, K extends keyof T> = T[K] extends (
   ? R
   : never;
 
-interface StoredUser extends User {
-  passwordHash: string;
+interface StoredProfile {
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  avatarUrl: string;
 }
 
 interface StoredOrder extends Omit<Order, "items"> {
   ownerKey: string;
-  userId: number | null;
+  userId: string | null;
   items: (OrderItem & { productId: number })[];
 }
 
 interface Store {
-  users: StoredUser[];
-  sessions: Record<string, number>; // token -> userId
+  profiles: Record<string, StoredProfile>; // google user id -> saved details
   carts: Record<string, { productId: number; qty: number }[]>; // ownerKey -> lines
-  wishlists: Record<string, number[]>; // userId -> productIds
+  wishlists: Record<string, number[]>; // google user id -> productIds
   orders: StoredOrder[];
   stock: Record<string, number>; // productId -> remaining stock (after orders)
-  nextUserId: number;
   nextOrderId: number;
 }
 
 function emptyStore(): Store {
   return {
-    users: [],
-    sessions: {},
+    profiles: {},
     carts: {},
     wishlists: {},
     orders: [],
     stock: {},
-    nextUserId: 1,
     nextOrderId: 1,
   };
 }
@@ -155,24 +152,13 @@ function toProduct(row: CatalogProduct & { id: number }, store: Store): Product 
   };
 }
 
-async function hashPassword(password: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`daliya:${password}`),
-  );
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+export function googleIdFromToken(token: string | undefined): string | null {
+  return token && token.startsWith("google-") ? token.slice("google-".length) : null;
 }
 
-function userForToken(store: Store, token: string | undefined): StoredUser | null {
-  if (!token) return null;
-  const userId = store.sessions[token];
-  if (userId === undefined) return null;
-  return store.users.find((u) => u.id === userId) ?? null;
-}
-
-function ownerKeyFor(store: Store, token: string | undefined, guestKey: string): string {
-  const user = userForToken(store, token);
-  return user ? `user-${user.id}` : `guest-${guestKey}`;
+function ownerKeyFor(_store: Store, token: string | undefined, guestKey: string): string {
+  const googleId = googleIdFromToken(token);
+  return googleId ? `user-${googleId}` : `guest-${guestKey}`;
 }
 
 function cartFor(store: Store, ownerKey: string): CartLine[] {
@@ -185,14 +171,8 @@ function cartFor(store: Store, ownerKey: string): CartLine[] {
   return lines;
 }
 
-function publicUser(user: StoredUser): User {
-  return {
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    phone: user.phone,
-    address: user.address,
-  };
+function publicUser(id: string, profile: StoredProfile): User {
+  return { id, ...profile };
 }
 
 export const api = {
@@ -206,55 +186,61 @@ export const api = {
     return { products: PRODUCTS.map((p) => toProduct(p, store)) };
   },
 
-  async register(args: {
+  /** Remember the Google profile (name/email/avatar from Supabase)
+      alongside any phone/address the customer saved earlier. */
+  async syncGoogleProfile(args: {
+    token: string;
     name: string;
     email: string;
-    phone: string;
-    password: string;
-  }): Promise<{ token: string; user: User }> {
+    avatarUrl: string;
+  }): Promise<{ user: User | null }> {
+    const googleId = googleIdFromToken(args.token);
+    if (!googleId) return { user: null };
     const store = loadStore();
-    const email = args.email.trim().toLowerCase();
-    if (store.users.some((u) => u.email === email)) {
-      throw new Error("An account with this email already exists. Please log in.");
-    }
-    const user: StoredUser = {
-      id: store.nextUserId++,
-      name: args.name.trim(),
-      email,
-      phone: args.phone.trim(),
-      address: "",
-      passwordHash: await hashPassword(args.password),
+    const existing = store.profiles[googleId];
+    const profile: StoredProfile = {
+      name: existing?.name || args.name,
+      email: args.email,
+      phone: existing?.phone ?? "",
+      address: existing?.address ?? "",
+      avatarUrl: args.avatarUrl,
     };
-    store.users.push(user);
-    const token = crypto.randomUUID();
-    store.sessions[token] = user.id;
+    store.profiles[googleId] = profile;
     saveStore(store);
-    return { token, user: publicUser(user) };
+    return { user: publicUser(googleId, profile) };
   },
 
-  async login(args: { email: string; password: string }): Promise<{ token: string; user: User }> {
+  /** On login, fold the guest cart into the account cart. */
+  async mergeGuestCart(args: { token: string; guestKey: string }): Promise<{ lines: CartLine[] }> {
     const store = loadStore();
-    const user = store.users.find((u) => u.email === args.email.trim().toLowerCase());
-    if (!user || user.passwordHash !== (await hashPassword(args.password))) {
-      throw new Error("Email or password is incorrect.");
+    const ownerKey = ownerKeyFor(store, args.token, args.guestKey);
+    const guestKey = `guest-${args.guestKey}`;
+    if (ownerKey !== guestKey) {
+      const merged = [...(store.carts[ownerKey] ?? [])];
+      for (const line of store.carts[guestKey] ?? []) {
+        const existing = merged.find((l) => l.productId === line.productId);
+        if (existing) existing.qty = Math.min(99, existing.qty + line.qty);
+        else merged.push({ ...line });
+      }
+      store.carts[ownerKey] = merged;
+      store.carts[guestKey] = [];
+      saveStore(store);
     }
-    const token = crypto.randomUUID();
-    store.sessions[token] = user.id;
-    saveStore(store);
-    return { token, user: publicUser(user) };
+    return { lines: cartFor(store, ownerKey) };
   },
 
-  async logout(args: { token: string }): Promise<{ ok: true }> {
-    const store = loadStore();
-    delete store.sessions[args.token];
-    saveStore(store);
+  async logout(_args: { token: string }): Promise<{ ok: true }> {
+    // The real sign-out happens in Supabase (supabase.ts); the local
+    // cart/wishlist/orders stay on the device for the next login.
     return { ok: true };
   },
 
   async getSession(args: { token: string }): Promise<{ user: User | null }> {
+    const googleId = googleIdFromToken(args.token || undefined);
+    if (!googleId) return { user: null };
     const store = loadStore();
-    const user = userForToken(store, args.token || undefined);
-    return { user: user ? publicUser(user) : null };
+    const profile = store.profiles[googleId];
+    return { user: profile ? publicUser(googleId, profile) : null };
   },
 
   async updateProfile(args: {
@@ -263,14 +249,21 @@ export const api = {
     phone: string;
     address: string;
   }): Promise<{ user: User }> {
+    const googleId = googleIdFromToken(args.token);
+    if (!googleId) throw new Error("Please log in first.");
     const store = loadStore();
-    const user = userForToken(store, args.token);
-    if (!user) throw new Error("Please log in first.");
-    user.name = args.name.trim();
-    user.phone = args.phone.trim();
-    user.address = args.address.trim();
+    const existing = store.profiles[googleId] ?? {
+      name: "", email: "", phone: "", address: "", avatarUrl: "",
+    };
+    const profile: StoredProfile = {
+      ...existing,
+      name: args.name.trim(),
+      phone: args.phone.trim(),
+      address: args.address.trim(),
+    };
+    store.profiles[googleId] = profile;
     saveStore(store);
-    return { user: publicUser(user) };
+    return { user: publicUser(googleId, profile) };
   },
 
   async getCart(args: { token: string; guestKey: string }): Promise<{ lines: CartLine[] }> {
@@ -307,9 +300,9 @@ export const api = {
 
   async getWishlist(args: { token: string }): Promise<{ productIds: number[] }> {
     const store = loadStore();
-    const user = userForToken(store, args.token || undefined);
-    if (!user) return { productIds: [] };
-    return { productIds: store.wishlists[String(user.id)] ?? [] };
+    const googleId = googleIdFromToken(args.token || undefined);
+    if (!googleId) return { productIds: [] };
+    return { productIds: store.wishlists[googleId] ?? [] };
   },
 
   async toggleWishlist(args: {
@@ -317,9 +310,9 @@ export const api = {
     productId: number;
   }): Promise<{ productIds: number[] }> {
     const store = loadStore();
-    const user = userForToken(store, args.token);
-    if (!user) throw new Error("Please log in to save items to your wishlist.");
-    const key = String(user.id);
+    const googleId = googleIdFromToken(args.token);
+    if (!googleId) throw new Error("Please log in to save items to your wishlist.");
+    const key = googleId;
     const ids = store.wishlists[key] ?? [];
     store.wishlists[key] = ids.includes(args.productId)
       ? ids.filter((id) => id !== args.productId)
@@ -338,8 +331,8 @@ export const api = {
     paymentMethod: "Cash on Delivery" | "bKash" | "Card";
   }): Promise<{ order: Order }> {
     const store = loadStore();
-    const user = userForToken(store, args.token || undefined);
-    const ownerKey = user ? `user-${user.id}` : `guest-${args.guestKey}`;
+    const googleId = googleIdFromToken(args.token || undefined);
+    const ownerKey = googleId ? `user-${googleId}` : `guest-${args.guestKey}`;
     const lines = cartFor(store, ownerKey);
     if (!lines.length) throw new Error("Your cart is empty.");
     for (const line of lines) {
@@ -353,7 +346,7 @@ export const api = {
       id: store.nextOrderId++,
       orderNo: `DL-${Date.now().toString(36).toUpperCase()}`,
       ownerKey,
-      userId: user?.id ?? null,
+      userId: googleId,
       name: args.name.trim(),
       phone: args.phone.trim(),
       address: args.address.trim(),

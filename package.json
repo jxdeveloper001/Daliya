@@ -1,11 +1,12 @@
 {
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "@tanstack/react-query": "^5.100.10",
     "lucide-react": "^1.89.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5"
   },
-  "description": "Daliya \u2014 fresh grocery e-commerce for Bangladesh. Vegetables, fruits, rice, dairy, meat, fish and pantry essentials with prices in Taka, cart, checkout (Cash on Delivery / bKash), accounts, wishlist and orders.",
+  "description": "Daliya — fresh grocery e-commerce for Bangladesh. Vegetables, fruits, rice, dairy, meat, fish and pantry essentials with prices in Taka, cart, checkout (Cash on Delivery / bKash), accounts, wishlist and orders.",
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.13",
     "@types/react": "^19.2.14",

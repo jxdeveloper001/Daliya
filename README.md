@@ -93,3 +93,32 @@ byte-for-byte into `src/assets/` and `public/` (both gitignored).
 To convert the repo to plain binary images later, run
 `npm run decode-assets`, commit `src/assets/` and `public/favicon.webp`,
 remove the two gitignore lines for them, and delete `assets-b64/`.
+
+## Google-only login (Supabase Auth)
+
+Login is Google only — there is no email/password account system.
+The browser uses `@supabase/supabase-js` (PKCE) with two public env
+vars, set in Vercel (Production) and in a local `.env.local`
+(gitignored; see `.env.example`):
+
+- `VITE_SUPABASE_URL`
+- `VITE_SUPABASE_ANON_KEY` (anon / publishable key — safe in browser)
+
+Setup (one-time, in dashboards):
+1. Supabase: create a project named `daliya` (free tier). Authentication
+   → Providers → Google: enable, paste the Google OAuth Client ID and
+   Client Secret (secret goes only here, never into this repo).
+   Authentication → URL Configuration: Site URL
+   `https://daliya-lake.vercel.app`, redirect URLs
+   `https://daliya-lake.vercel.app` and `http://localhost:5173`.
+2. Google Cloud Console: OAuth consent screen (External, app name
+   Daliya), then Credentials → OAuth client ID (Web application) with
+   authorized redirect URI
+   `https://<project-ref>.supabase.co/auth/v1/callback`.
+3. Vercel: add the two env vars above to the `daliya` project, then
+   redeploy.
+
+Until the env vars exist, the login modal says Google login is being
+set up instead of pretending to work. Cart/wishlist/orders are keyed
+by the Google user id in localStorage; the guest cart merges into the
+account cart on login.
